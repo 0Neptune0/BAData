@@ -1,0 +1,1 @@
+"""BAData common components."""
