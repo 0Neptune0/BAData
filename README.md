@@ -1,16 +1,27 @@
 # BAData
 
-BAData 是《Broken Arrow》（断箭）的非官方 Windows 桌面工具。你可以在同一个窗口中查单位和配装、编辑卡组、比较模拟结果，或打开本地回放，在三维地图上复盘一场对局。
+BAData 是《Broken Arrow》（断箭）的非官方 Windows 桌面工具。你可以查单位和配装、编辑卡组、比较模拟结果，也可以打开本地回放，在三维地图上复盘一场对局。
 
-**[下载 Windows x64 单文件版](https://github.com/0Neptune0/BAData/releases/latest) · [查看所有版本](https://github.com/0Neptune0/BAData/releases) · [反馈问题](https://github.com/0Neptune0/BAData/issues)**
+**[下载 v1.14 单文件版（Windows x64，590.5 MiB）](https://github.com/0Neptune0/BAData/releases/download/v1.14/BAData.v1.14.exe)** · [最新版本](https://github.com/0Neptune0/BAData/releases/latest) · [反馈问题](https://github.com/0Neptune0/BAData/issues)
 
 ## 第一次使用
 
-1. 打开上方下载页，在 **Assets** 中选择以 `.exe` 结尾的文件。`Source code` 是源码压缩包，不是可直接运行的程序。
-2. 将程序保存到本地并双击运行，无需另装 Python。首次启动需要解包，可能比后续启动慢。
-3. 想浏览数据，直接打开单位、武器或弹药页；想复盘，选择 **游戏回放 → 打开回放…**，选中 `.replay.zip`，无需手动解压。
+1. 下载单文件版，双击运行。无需另装 Python。首次启动时程序会解包，请预留磁盘空间。
+2. 浏览数据时，打开单位、武器或弹药页。想复盘时，选择 **游戏回放 → 打开回放…**，直接选中 `.replay.zip`，无需解压。
+3. 在回放时间轴上选择事件，用滚轮拉近地图查看现场。点击「回到全图」可以恢复默认视角。
 
 单文件版包含构建时的数据表。图标、地形、三维模型和部分剧本仍需从本机游戏安装读取。查看 Freedom Arrow（FA）专属内容时，请安装与回放匹配的模组版本。
+
+<details>
+<summary>如何校验下载的文件？</summary>
+
+在下载目录打开 PowerShell，运行下面的命令。将输出与[对应版本发布页](https://github.com/0Neptune0/BAData/releases)中的 SHA-256 逐位对照，字母大小写不影响结果。如果两者不同，请先重新下载。
+
+```powershell
+Get-FileHash -Path '.\BAData*.exe' -Algorithm SHA256 | Format-List Path, Hash
+```
+
+</details>
 
 ## 主要功能
 
