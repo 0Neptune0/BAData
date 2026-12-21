@@ -2,7 +2,7 @@
 
 BAData 是《Broken Arrow》（断箭）的非官方 Windows 桌面工具。你可以查单位和配装、编辑卡组、比较模拟结果，也可以打开本地回放，在三维地图上复盘一场对局。
 
-**[下载 v1.15 单文件版（Windows x64，610.3 MiB）](https://github.com/0Neptune0/BAData/releases/download/v1.15/BAData.v1.15.exe)** · [最新版本](https://github.com/0Neptune0/BAData/releases/latest) · [反馈问题](https://github.com/0Neptune0/BAData/issues)
+**[下载 v1.16 单文件版（Windows x64，610.3 MiB）](https://github.com/0Neptune0/BAData/releases/download/v1.16/BAData.v1.16.exe)** · [最新版本](https://github.com/0Neptune0/BAData/releases/latest) · [反馈问题](https://github.com/0Neptune0/BAData/issues)
 
 ## 第一次使用
 
@@ -34,7 +34,7 @@ Get-FileHash -Path '.\BAData*.exe' -Algorithm SHA256 | Format-List Path, Hash
 
 ### v1.15 的新功能
 
-当前源码以 NASA 朋克原型为界面设计基础。点击左上角 **BA DATA** 返回综合首页。左侧按资料、推演、复盘分组，点击组名可折叠或展开。窄窗口下点击分组编号，悬停图标查看名称。下列入口适用于 v1.15。
+当前源码以 NASA 朋克原型为界面设计基础。点击左上角 **BA DATA** 返回综合首页。左侧按资料、推演、复盘分组，点击组名可折叠或展开。窄窗口下点击分组编号，悬停图标查看名称。下列入口适用于 v1.15 及以上版本。
 
 工作区顶部显示已打开的工具和资料卡。点击标签切换页面，在组内拖动标签可排序。点击「资料」「推演」「复盘」可折叠或展开该组，折叠时当前页面保持打开。点 **×** 关闭资料卡、多单位对战表或战术地图。常驻工具点 **×** 只隐藏标签，从侧栏再次打开可继续编辑。
 

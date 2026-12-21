@@ -406,7 +406,8 @@ class TacticalMap(QWidget):
         self._replace([], False)
         self._enabled(False)
         self.map_errors = ''
-        job = MapJob(self.scenes.currentText(), self.dm.mod_dir if self.dm.battle_rules.fa_version else None)
+        # Scenario assets are validated by the loader independently of simulation rules.
+        job = MapJob(self.scenes.currentText(), self.dm.mod_dir)
         self.jobs.submit(job, MAP_POOL, [(job.events.ready, self._ready)])
         self._status()
 
@@ -435,8 +436,6 @@ class TacticalMap(QWidget):
             self._status()
 
     def _set_layouts(self, layouts, index=0):
-        if not (self.dm.mod_dir and self.dm.battle_rules.fa_version):
-            layouts = tuple(layout for layout in layouts if not layout.version)
         self.layouts = layouts
         box = self.layout_box
         box.setAccessibleName(_t(*copy_map.SCENARIO))
