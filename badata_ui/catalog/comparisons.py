@@ -20,6 +20,7 @@ class CatalogComparisons:
                                        + (tr(' · 隐藏 {count} 项').format(count=hidden) if hidden else ''))
         self._selection_status.setVisible(visible > 1 or bool(hidden))
         self._clear_hidden_button.setVisible(bool(hidden))
+        self._update_tray()
 
     def _clear_hidden_selection(self):
         self._hidden_selection.clear()
@@ -27,11 +28,17 @@ class CatalogComparisons:
 
     def _on_item_dragged_out(self, item_id, global_pos):
         """列表条目被拖出所有窗口后，打开为一个独立页面。"""
+        if self._index_browser is not None and self.data_key != 'Units':
+            return self._index_browser._on_item_dragged_out(item_id, global_pos)
         # 若落点仍在任意窗口内（例如拖到窗口空白处或对比页之外），不视为“拖出”。
         if global_pos is not None and self._point_inside_any_window(global_pos):
             return
         record = self.dm.id_maps.get(self.data_key, {}).get(item_id)
         if record is None:
+            return
+        if self.data_key == 'Units':
+            QTimer.singleShot(0, self, lambda: self.open_record(item_id)
+                              if self.dm.id_maps.get('Units', {}).get(item_id) is record else None)
             return
         if not hasattr(self, "_detached_windows"):
             self._detached_windows = {}
@@ -83,13 +90,17 @@ class CatalogComparisons:
         return selected_items
 
     def open_compare(self):
-        self._show_compare(self.selected_comparison_records())
+        return self._show_compare(self.selected_comparison_records())
 
     def _open_record_compare(self, data_key, record):
         if data_key == self.data_key:
             self._show_compare([record])
 
-    def _show_compare(self, selected_items, *, baseline_index=None, saved_conditions=None):
+    def _show_compare(self, selected_items, *, baseline_index=None, saved_conditions=None, owner=None):
+        if self._index_browser is not None:
+            # Build field providers on the catalog, which outlives any detached sidebar.
+            return self._index_browser._show_compare(selected_items, baseline_index=baseline_index,
+                                                     saved_conditions=saved_conditions, owner=self._panel_document)
         from badata_ui.comparison.workspace import CompareDialog
         if self.data_key == "Units":
             condition_state = dict(saved_conditions or {})
@@ -125,11 +136,37 @@ class CatalogComparisons:
             )
         else:
             return
-        if not hasattr(self, "_compare_windows"):
-            self._compare_windows = {}
-        key = id(dlg)
-        self._compare_windows[key] = dlg
-        dlg.setAttribute(Qt.WA_DeleteOnClose)
-        dlg.setWindowModality(Qt.NonModal)
-        dlg.destroyed.connect(lambda: self._compare_windows.pop(key, None))
-        dlg.show()
+        return self._mount_comparison(dlg, owner=owner)
+
+    def _show_comparison_owner(self, owner):
+        if owner is self:
+            self._catalog_host._show_explorer(self)
+        else:
+            self._catalog_host.activate_document(owner.document_key)
+
+    def _mount_comparison(self, page, *, owner=None):
+        from .comparison_area import ComparisonTabs
+        if owner is None:
+            active = self._catalog_host.active_document_key()
+            owner = self._documents.get(active) or next(reversed(self._documents.values()), self)
+        self._show_comparison_owner(owner)
+        area = owner.comparison_area
+        if area.tabs is None:
+            area.attach(ComparisonTabs(self))
+        area.tabs.add_page(page)
+        return page
+
+    def close_comparisons(self):
+        self.comparison_area.close_all()
+        for document in tuple(self._documents.values()):
+            document.comparison_area.close_all()
+
+    def add_loadout_to_comparison(self, uid, options):
+        # Keep replay transfers on the last viewed unit comparison, skipping abilities.
+        for page, tabs in reversed(self._comparison_pages.items()):
+            if page.data_key == 'Units':
+                tabs.activate(page)
+                page.add_compare_item('Units', uid, options)
+                return
+        record = self.dm.id_maps['Units'][uid]
+        self._show_compare([{**record, '__options': options}])

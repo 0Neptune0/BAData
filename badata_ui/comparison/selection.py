@@ -202,7 +202,7 @@ class SelectionComparison:
         def open_compare():
             dialog = config["build_compare"](selected_items, item_map)
             if dialog is not None:
-                self.show_child_compare(dialog)
+                self.show_child_compare.emit(dialog)
 
         compare_button.clicked.connect(open_compare)
         for item in self.items:
@@ -311,7 +311,8 @@ class SelectionComparison:
             if len(weapons) < 2:
                 return None
             return self._new_comparison(tr("武器对比"), weapons, ComparisonFields._get_weapon_compare_fields(),
-                                 dm=self.dm, parent=self, data_key="Weapons")
+                                 dm=self.dm, parent=self, data_key="Weapons",
+                                 fields_provider=lambda items: ComparisonFields._get_weapon_compare_fields())
 
         return self._create_unit_selection_compare({
             "page_key": tr("武器"),
@@ -339,7 +340,8 @@ class SelectionComparison:
                 return None
             return self._new_comparison(tr("能力对比"), abilities,
                                  ComparisonFields._get_ability_compare_fields(abilities),
-                                 dm=self.dm, parent=self, data_key="Abilities")
+                                 dm=self.dm, parent=self, data_key="Abilities",
+                                 fields_provider=ComparisonFields._get_ability_compare_fields)
 
         return self._create_unit_selection_compare({
             "page_key": tr("能力"),

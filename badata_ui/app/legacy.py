@@ -91,7 +91,7 @@ from badata_ui.saved_comparison_dialogs import (
 )
 from badata_ui.settings.page import FrostedSegmentedControl, SettingsPage
 from badata_ui.shell.detachable_tabs import DetachableTabWidget, DockTabButton, FloatingTabWindow
-from badata_ui.shell.header import MissionMark
+from badata_ui.shell.header import Brand
 from badata_ui.theme import (
     COMPARE_TABLE_STYLE, apply_window_stylesheet, chart_axis, chart_bg, chart_error, chart_grid,
     chart_label, chart_orange, chart_series_colors, chart_text, chart_tick, current_theme,

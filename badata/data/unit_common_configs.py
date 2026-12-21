@@ -211,6 +211,13 @@ def decode_config(class_name, raw):
                              for _ in range(reader.count())]
     elif class_name == "GameConfig":
         fields = {name: reader.pointer() for name in GAME_REFERENCES}
+        # Build 27034064 adds campaign config names and one aligned flag
+        # before the default profile's LagSwitch fields.
+        if raw[reader.pos:reader.pos + 4] == b"\x02\x00\x00\x00":
+            campaigns = tuple(reader.string() for _ in range(reader.count()))
+            if campaigns != ("BalticCampaignConfig", "WOACampaignConfig"):
+                raise ValueError("GameConfig: 未识别的战役配置列表")
+            reader.scalar("B")
         # Serialized LagSwitch fields precede the movement settings. Unity aligns each scalar to four bytes.
         for kind in "BBBfifffiiifff":
             reader.scalar(kind)

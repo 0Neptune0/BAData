@@ -2,6 +2,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy
+from badata_ui.charts.catalog import title as chart_title
 from badata.i18n.i18n import tr
 from badata_ui.chart_exploration import ChartSample
 from badata_ui.chart_legend import LegendChart
@@ -388,7 +389,7 @@ class TurnRadiusChartWidget(LegendChart):
                               tr("速度 (km/h)"), tr("转弯半径 (m)"))
 
         painter.setPen(chart_label())
-        self.draw_heading(painter, tr("转弯半径比较图"))
+        self.draw_heading(painter, chart_title('Units', 'turn_radius'))
         painter.setBrush(Qt.NoBrush)
         self.draw_locked_readout(painter)
         self.draw_series_empty_state(painter, QRectF(margin_left, margin_top, plot_w, plot_h))
@@ -578,6 +579,6 @@ class TurnRadiusArcWidget(LegendChart):
         painter.setPen(chart_label())
         painter.drawEllipse(QPointF(cx, cy), 2, 2)
         painter.setPen(chart_orange())
-        self.draw_heading(painter, tr("转弯半径圆弧图"), f"{self.current_speed:.0f} km/h")
+        self.draw_heading(painter, chart_title('Units', 'turn_arc'), f"{self.current_speed:.0f} km/h")
         painter.setBrush(Qt.NoBrush)
         self.draw_series_empty_state(painter)

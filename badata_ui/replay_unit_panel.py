@@ -4,6 +4,7 @@ from collections import Counter, OrderedDict
 from PySide6.QtCore import QSize, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
+from badata.i18n.display_formats import replay_time
 from badata.i18n.i18n import tr
 from badata.replay.replay_unit_identity import creation_unit_id
 from .record_artwork import ArtworkIcons, UNIT_ART_FIELDS, unit_artwork_key
@@ -186,9 +187,7 @@ class ReplayUnitPanel(QWidget):
                 ammo = tr('最近记录的弹药：{entries}').format(entries=', '.join(entries) or tr('无记录条目'))
             text += f'\n{health}\n{ammo}'
             if status.recorded_at_ms is not None:
-                minutes, rest = divmod(status.recorded_at_ms, 60_000)
-                seconds, millis = divmod(rest, 1000)
-                time = f'{minutes:02d}:{seconds:02d}.{millis:03d}'
+                time = replay_time(status.recorded_at_ms)
                 source = tr('检查点快照') if status.source == 'checkpoint' else tr('单位创建记录')
                 text += '\n' + tr('记录时间：{time} · {source}').format(time=time, source=source)
         if text != self.details.text():

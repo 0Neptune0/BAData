@@ -11,7 +11,7 @@ from types import MappingProxyType
 
 from PySide6.QtCore import QEvent, QSize, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QApplication, QAbstractItemView, QBoxLayout, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
+    QApplication, QAbstractItemView, QBoxLayout, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
     QButtonGroup, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
     QProgressBar, QPushButton, QPlainTextEdit, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QTableWidget,
     QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
 from badata_ui.battle_analysis_view import CQC_EVENTS, CQC_STOCK_NOTE, EVENTS, single_evidence
 from badata_ui.battle_batch_results import BatchResultsPanel
 from badata_ui.battle_interaction_plots import SingleBattlePlot
+from badata_ui.battle_matrix import unit_picker
+from badata_ui.battle_scene import BattleScene
 from badata_ui.battle_reports import BatchEvidencePanel, DistanceOptions
 from badata.battle.battle_distance import DEFAULT_WORK_CAP, plan_distance_scan
 from badata.battle.battle_job import BattleJob
@@ -35,14 +37,19 @@ from badata.battle.battle_cqc import cqc_mounts, cqc_settings, is_cqc_scenario
 from badata.battle.battle_morale import level
 from badata.battle.battle_simulation import BattleBuilding, configured_battle_unit, simulate_battle
 from badata.battle.dps_mechanics import battle_armor_settings
+from badata.core.freedom_arrow import FA_0914_BUILD
+from badata.i18n.badata_copy_terms import MATCHUP_TITLE
 from badata.i18n.i18n import tr
 from badata_ui.common.base_page import BasePage
 from PySide6.QtCore import QSignalBlocker
-from badata_ui.common.static_copy import combo_captions, header_captions, refresh_static, static_text, tab_captions
+from badata_ui.common.static_copy import caption, combo_captions, header_captions, refresh_static, static_text, tab_captions
 
 _COMPONENT_LABELS = dict(optics='光学系统', mobility='机动系统', targeting='火控系统', loading='装填系统')
 _CQC_SCENE_NOTE = '本工具用步兵间水平距离恰为 0 米来表示共处同一建筑区段；这不是游戏内的触发距离。'
 _CQC_COVERAGE_NOTE = 'CQB 不模拟弹体飞行，不使用高程、手动掩体减伤或建筑参数；这些设置保留给原版弹体模型。'
+_FA_MODEL_NOTE = ('超压装甲混合与航空眩晕按 0.9.14 build 532 的规则估算，尚未在游戏中实测。眩晕仅计直击。',
+                  'Armor blending and air stun are estimates based on 0.9.14 build 532, pending in-game verification. '
+                  'Only direct hits count toward stun.')
 
 
 def _single_mode_text(use_cqc, cqc_scene, profile):
@@ -136,9 +143,10 @@ def _add_field(form, key, field, **values):
 class _SideEditor(QGroupBox):
     unit_changed = Signal()
 
-    def __init__(self, dm, label, parent=None):
+    def __init__(self, dm, label, parent=None, *, preview=True):
         super().__init__(label, parent)
         self.dm = dm
+        self._preview_enabled = preview
         self.unit_id = None
 
         self.cover = _number(0, 100, 0, '%')
@@ -169,7 +177,7 @@ class _SideEditor(QGroupBox):
         self.require_contact = static_text(QCheckBox(), '开火前需要侦察到目标')
         self.approach_speed = _number(0, 200, 0, ' m/s')
         self.approach_speed.setToolTip(tr('仅用于首次接敌；开火后停止移动。0 表示原地等待。'))
-        if getattr(rules, 'overpressure_blend', False):
+        if getattr(rules, 'is_freedom_arrow', False):
             form.addRow(self.require_contact)
             _add_field(form, '接敌速度', self.approach_speed)
         else:
@@ -291,6 +299,8 @@ class _SideEditor(QGroupBox):
         self.garrison.setEnabled(effective.get('Type') == 2)
         if not self.garrison.isEnabled():
             self.garrison.setChecked(False)
+        if not self._preview_enabled:
+            return
         try:
             unit = self.battle_unit()
         except ValueError as error:
@@ -349,6 +359,7 @@ class _RosterSlot(QFrame):
         super().__init__()
         self.owner, self.index = owner, index
         self.setAcceptDrops(True)
+        self.setProperty('orbit', 'panel')
         self.setFrameShape(QFrame.Shape.StyledPanel)
         row = QHBoxLayout(self)
         row.setContentsMargins(6, 3, 6, 3)
@@ -361,6 +372,9 @@ class _RosterSlot(QFrame):
         self.name.setWordWrap(False)
         self.name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(self.name, 1)
+        self.choose = static_text(QPushButton(autoDefault=False), ('选单位', 'Choose'))
+        self.choose.clicked.connect(self._choose)
+        row.addWidget(self.choose)
         self._flash = QTimer(self, singleShot=True)
         self._flash.timeout.connect(self._clear_highlight)
         motion_policy.changed.connect(self._clear_highlight)
@@ -373,6 +387,35 @@ class _RosterSlot(QFrame):
         row.addWidget(self.remove)
         self.title = title
         self.update_unit(None)
+
+    def _choose(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.title + ' · ' + caption(('选择单位', 'Choose unit')))
+        layout = QVBoxLayout(dialog)
+        picker = unit_picker(self.owner.dm)
+        if self._unit_record is not None:
+            picker.setCurrentIndex(picker.findData(self._unit_record['Id']))
+        layout.addWidget(picker)
+        hint = _text(caption(('输入名称或编号，从列表中选择单位。', 'Type a name or ID and select a match.')))
+        layout.addWidget(hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        layout.addWidget(buttons)
+
+        def accept():
+            if picker.currentIndex() < 0 or picker.currentText() != picker.itemText(picker.currentIndex()):
+                picker.showPopup()
+                return
+            if self.owner.add_compare_item('Units', picker.currentData(), side=self.index):
+                self.owner._guide_settings((self.owner.left, self.owner.right)[self.index])
+                dialog.accept()
+            else:
+                hint.setText(self.owner.drop_zone.count_label.text())
+
+        buttons.accepted.connect(accept)
+        buttons.rejected.connect(dialog.reject)
+        dialog.resize(420, dialog.sizeHint().height())
+        dialog.exec()
+        dialog.deleteLater()
 
     def update_unit(self, record):
         if record is not self._unit_record:
@@ -445,6 +488,7 @@ class _BattleRoster(QFrame):
             row.addWidget(slot, 1)
         layout.addLayout(row)
         self.count_label = _text()
+        self.count_label.setProperty('orbit', 'meta')
         self.count_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.count_label)
         self._motion = FadeIn(self.count_label)
@@ -515,6 +559,10 @@ class _BattleView:
         layout.addWidget(self.drop_zone)
 
         modes = QHBoxLayout()
+        self.workbench_title = static_text(QLabel(), '模拟战斗')
+        self.workbench_title.setProperty('orbit', 'title')
+        modes.addWidget(self.workbench_title)
+        modes.addStretch()
         self._mode_group = QButtonGroup(self)
         self.mode_buttons = {}
         for mode, title in (('single', '单局'), ('batch', '批量'), ('scan', '距离扫描')):
@@ -524,7 +572,14 @@ class _BattleView:
             self.mode_buttons[mode] = button
             modes.addWidget(button, 1)
         self.mode_buttons['single'].setChecked(True)
-        layout.addLayout(modes)
+        self.matrix_button = static_text(QPushButton(autoDefault=False), MATCHUP_TITLE)
+        modes.addWidget(self.matrix_button, 1)
+        self.scene_button = static_text(QPushButton(autoDefault=False), ('二维交战', '2D battle'))
+        self.scene_button.setEnabled(False)
+        self.scene_button.setToolTip(caption(('运行单局后查看交战事件。', 'Run a single trial to view its events.')))
+        self.scene_button.clicked.connect(self._open_scene)
+        modes.addWidget(self.scene_button, 1)
+        layout.insertLayout(0, modes)
 
         self._navigation = QWidget()
         navigation = QHBoxLayout(self._navigation)
@@ -552,10 +607,16 @@ class _BattleView:
         self.scene_settings = QGroupBox(tr('场景参数'))
         settings = _form(self.scene_settings)
         rules = getattr(dm, 'battle_rules', None)
-        if getattr(rules, 'overpressure_blend', False):
-            self.rules_label = static_text(_text(), '机制档：Freedom Arrow（部分模拟）')
-            self.rules_label.setToolTip(tr('仅覆盖已核实且可在固定交战场景中模拟的规则。'))
+        if getattr(rules, 'is_freedom_arrow', False):
+            self.rules_label = static_text(_text(), ('游戏规则：Freedom Arrow {version}（部分模拟）',
+                                                      'Game rules: Freedom Arrow {version} (partial simulation)'),
+                                           version=rules.fa_version)
             settings.addRow(self.rules_label)
+            if rules.fa_build == FA_0914_BUILD:
+                settings.addRow(static_text(_text(), _FA_MODEL_NOTE))
+                self.rules_label.setToolTip(caption(('开火前侦察为估算。', 'Pre-fire spotting is estimated.')))
+            else:
+                self.rules_label.setToolTip(tr('仅覆盖已核实且可在固定交战场景中模拟的规则。'))
         self.distance = _number(0, 50000, max(0, dm.dps_target.distance) or 500, ' m')
         self.duration = _number(1, 600, 120, ' s')
         _add_field(settings, '水平交战距离', self.distance)
@@ -674,6 +735,9 @@ class _BattleView:
         self._sides = QBoxLayout(QBoxLayout.Direction.TopToBottom)
         self._sides.addWidget(self.left, 1)
         self._sides.addWidget(self.right, 1)
+        sides_heading = static_text(QLabel(), ('双方配装', 'Loadouts'))
+        sides_heading.setProperty('orbit', 'heading')
+        config_layout.addWidget(sides_heading)
         config_layout.addLayout(self._sides)
         config_layout.addWidget(static_text(_text(), '静态三维交战：水平距离固定，不计地形网格或持续伤害。X 为横向，Y 从甲方指向乙方，Z 为相对基准的高度。'))
         config_layout.addWidget(static_text(_text(), '同侧相同弹药共用库存；掩体减伤手动设置。'))
@@ -682,8 +746,9 @@ class _BattleView:
         self.config_scroll.installEventFilter(self)
 
         result_pane = QWidget()
+        result_pane.setProperty('orbit', 'panel')
         pane_layout = QVBoxLayout(result_pane)
-        pane_layout.setContentsMargins(0, 0, 0, 0)
+        pane_layout.setContentsMargins(9, 8, 9, 8)
         report_header = QHBoxLayout()
         self._report_artwork = ArtworkIcons(self)
         self._report_artwork_records = ()
@@ -692,6 +757,7 @@ class _BattleView:
             thumbnail.hide()
             report_header.addWidget(thumbnail)
         self.report_stamp = _text()
+        self.report_stamp.setProperty('orbit', 'meta')
         self.report_stamp.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.report_stamp.hide()
         report_header.addWidget(self.report_stamp, 1)
@@ -806,6 +872,10 @@ class _BattleView:
         details_scroll.setWidget(content)
         analysis_layout.addWidget(details_scroll, 1)
         self.single_tabs.addTab(analysis, tr('为什么'))
+        self.scene = BattleScene(self)
+        self.single_tabs.addTab(self.scene, caption(('二维交战', '2D battle')))
+        self.single_tabs.currentChanged.connect(lambda index: self.summary.setVisible(index != 3))
+        self.single_tabs.setTabEnabled(3, False)
         self.single_tabs.setTabEnabled(1, False)
         self.single_tabs.setTabEnabled(2, False)
         result_layout.addWidget(self.single_tabs, 1)
@@ -828,6 +898,7 @@ class _BattleView:
         self._run_status.setMinimumHeight(self.fontMetrics().lineSpacing() * 2)
         layout.addWidget(self._run_status)
         self._task_summary = _text()
+        self._task_summary.setProperty('orbit', 'mono')
         self._task_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(self._task_summary)
         self._action_stack = QStackedWidget()
@@ -840,11 +911,14 @@ class _BattleView:
         self._stop_button = static_text(QPushButton(autoDefault=False), '停止计算')
         self._stop_button.clicked.connect(self._start_or_cancel_batch)
         self._run_buttons = dict(single=self.run_button, batch=self.batch_button, scan=self.scan_button)
+        for button in self._run_buttons.values():
+            button.setProperty('orbit', 'primary')
         for button in (*self._run_buttons.values(), self._stop_button):
             self._action_stack.addWidget(button)
         actions.addWidget(self._action_stack)
         layout.addLayout(actions)
         self._mode_hint = _text()
+        self._mode_hint.setProperty('orbit', 'meta')
         self._mode_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._mode_fade = FadeIn(self._mode_hint)
         layout.insertWidget(2, self._mode_hint)
@@ -872,6 +946,7 @@ class _BattleView:
         self._trials_label.setText(tr('每点模拟次数' if self._mode == 'scan' else '每场景模拟次数'))
         self._translate_mode_hint(self._mode)
         self.play_timeline.setText(tr('暂停' if self._playing else '播放'))
+        self.scene_button.setToolTip(caption(('运行单局后查看交战事件。', 'Run a single trial to view its events.')))
         self.batch_button.setText(tr('停止批量计算' if self._batch_cancel is not None else '运行批量'))
         self.add_scenario_button.setText(tr('保存场景' if self._editing_card is not None else '添加场景'))
         for side, key in ((self.left, '甲方'), (self.right, '乙方')):
@@ -893,7 +968,8 @@ class _BattleView:
         combo_captions(self.timeline_side_filter, ('双方', '甲方', '乙方'))
         combo_captions(self.timeline_kind_filter, ('全部事件', '发射', '伤害', '主动防护拦截', '关键事件'))
         header_captions(self.timeline, self._timeline_headers)
-        tab_captions(self.single_tabs, ('战斗时间线', '生命值图', '为什么'))
+        tab_captions(self.single_tabs, ('战斗时间线', '生命值图', '为什么', ('二维交战', '2D battle')))
+        self.scene.select_step(self._frame)
         for mode, (progress, _, _, tabs, _) in self._multi_widgets.items():
             progress.setAccessibleName(tr('批量模拟进度'))
             tab_captions(tabs, ('批量结果' if mode == 'batch' else '扫描结果', '结果分析'))
@@ -1182,6 +1258,8 @@ class _BattleView:
             self._refresh_idle_status()
         self._action_stack.setCurrentWidget(self._stop_button if busy else self._run_buttons[self._mode])
         self.guide_button.setEnabled(not busy)
+        self.matrix_button.setEnabled(not busy)
+        self.scene_button.setEnabled(not busy and self.latest_report('single') is not None)
         self._refresh_task_summary()
 
     def _show_page(self, page):
@@ -1334,6 +1412,19 @@ class _BattleView:
                 name = record.get('HUDName') or record.get('Name') or str(side.unit_id)
                 items.append({'__key': index, '__display': f'{side.title()}: {name}', '__name': name})
         return items
+
+    def set_replay_matchup(self, left, right, distance):
+        """Apply a confirmed pair, including mirror matches, without running a battle."""
+        if self._batch_cancel is not None:
+            return False
+        self._alternate_key = None
+        self.left.set_unit(*left)
+        self.right.set_unit(*right)
+        self.distance.setValue(distance)
+        self._assignment_changed()
+        self.set_mode('single')
+        self._show_page('settings')
+        return True
 
     def add_compare_item(self, data_key, item_id, options=None, *, side=None):
         if self._batch_cancel is not None or side not in (None, 0, 1):
@@ -1811,6 +1902,12 @@ class _BattleView:
         if self._batch_cancel is None and previous is None:
             self._scan_origin = None
 
+    def _open_scene(self):
+        if self.latest_report('single') is not None:
+            self.set_mode('single')
+            self.show_results()
+            self.single_tabs.setCurrentWidget(self.scene)
+
     def _replay_example(self, index, seed, lineup, *, mode=None):
         if self._batch_cancel is not None:
             return
@@ -1823,26 +1920,31 @@ class _BattleView:
         morale = job.alternate_morale if lineup and job.alternate_morale is not None else job.morale
         if seed is None:
             seed = Random(job.seed).sample(range(1 << 31), job.trials)[0]
-        replay = BattleDialog(self.dm, self)
-        replay.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        replay.setWindowTitle(tr('代表局回放') + f' · {distance:.10g} m · ' + tr(('基准配置', '对照配置')[lineup]))
         setup = '\n'.join((report.setup, tr(('基准配置', '对照配置')[lineup]), *(job.changes if lineup else ())))
         artwork_records = (report.alternate_artwork_records or report.artwork_records
                            if lineup else report.artwork_records)
-        replay._render_single(units, distance, duration, job.settings, seed, morale, job.elevations, setup=setup,
-                              artwork_records=artwork_records)
-        replay._task_summary.hide()
-        for widget in (replay.drop_zone, replay._mode_hint, replay._navigation, replay.config_scroll,
-                       replay.guide_button, replay._action_stack, *replay.mode_buttons.values(),
-                       *replay._page_buttons.values()):
-            widget.hide()
-        replay._compact_page = 'results'
-        replay._replay_only = True
-        replay._result_pane.show()
-        replay._results.show()
+        replay = BattleDialog(self.dm, self)
+        replay.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        title = tr(('基准配置', '对照配置')[lineup])
+        replay.setWindowTitle(tr('代表局回放') + f' · {distance:.10g} m · ' + title)
+        replay.prepare_example(units, distance, duration, job.settings, seed, morale, job.elevations, setup,
+                               artwork_records)
         replay.show()
-        replay._refresh_report_stamp()
         replay.single_tabs.setCurrentIndex(1)
+
+    def prepare_example(self, units, distance, duration, settings, seed, morale, elevations, setup, artwork_records):
+        self._render_single(units, distance, duration, settings, seed, morale, elevations, setup=setup,
+                            artwork_records=artwork_records)
+        for widget in (self._task_summary, self.workbench_title, self.scene_button, self.drop_zone,
+                       self._mode_hint, self._navigation, self.config_scroll,
+                       self.guide_button, self.matrix_button, self._action_stack, *self.mode_buttons.values(),
+                       *self._page_buttons.values()):
+            widget.hide()
+        self._compact_page = 'results'
+        self._replay_only = True
+        self._result_pane.show()
+        self._results.show()
+        self._refresh_report_stamp()
 
     def _set_batch_busy(self, busy):
         for widget in (self.scene_settings, self.left, self.right, self.drop_zone, self.batch_presets,
@@ -1997,6 +2099,7 @@ class _BattleView:
         self._playing = False
         self._play_timer.stop()
         self.play_timeline.setText(tr('播放'))
+        self.scene.update_play_label()
 
     def _toggle_play(self):
         if self._playing:
@@ -2004,6 +2107,7 @@ class _BattleView:
         else:
             self._playing = True
             self.play_timeline.setText(tr('暂停'))
+            self.scene.play.setText(tr('暂停'))
             if self._frame >= len(self._step_rows) - 1:
                 self._frame = -1
             self._advance_frame()
@@ -2044,13 +2148,21 @@ class _BattleView:
         if item is not None:
             self._frame = item.data(Qt.ItemDataRole.UserRole)[0]
             self.single_plot.select_step(self._frame)
+            self.scene.select_step(self._frame)
 
     def _select_timeline_step(self, step):
+        if step == -1:
+            self._frame = -1
+            self.single_plot.select_step(-1)
+            self.timeline.clearSelection()
+            self.scene.select_step(-1)
+            return
         rows = self._step_rows.get(step, ())
         if not rows:
             return
         self._frame = step
         self.single_plot.select_step(step)
+        self.scene.select_step(step)
         visible = tuple(row for row in rows if not self.timeline.isRowHidden(row))
         self.timeline.clearSelection()
         if not visible:
@@ -2085,6 +2197,7 @@ class _BattleView:
         try:
             units = (self.left.battle_unit(), self.right.battle_unit())
         except ValueError as error:
+            self.single_tabs.setCurrentIndex(0)
             self.summary.setText(tr(str(error)))
             return
         if self.auto_seed.isChecked():
@@ -2114,6 +2227,8 @@ class _BattleView:
             result = simulate_battle(*units, distance, duration, settings, seed=seed, morale=morale,
                                      elevations=elevations, diagnostics='detailed', use_cqc=use_cqc)
         except ValueError as error:
+            if not comparing:
+                self.single_tabs.setCurrentIndex(0)
             (self._run_status if comparing else self.summary).setText(tr(str(error)))
             return
         report = SingleReport(units, distance, duration, settings, seed, morale, elevations, result, setup, use_cqc,
@@ -2159,6 +2274,8 @@ class _BattleView:
                     hp=result.building_health[i], total=unit.building.health)
         used_seed = tr('随机种子：{seed}').format(seed=seed)
         model_lines = [report.mode_text]
+        if not use_cqc and any(u.rules.fa_build == FA_0914_BUILD for u in units):
+            model_lines.append(caption(_FA_MODEL_NOTE))
         if result.contact_distance is not None:
             model_lines.append(tr('接敌：{time:.3f} s · 水平距离 {distance:g} m').format(
                 time=result.approach_time, distance=result.contact_distance))
@@ -2191,9 +2308,8 @@ class _BattleView:
                 if event.damage:
                     details += f' · −{event.damage * event.count:.2f} HP'
                 if event.overpressure:
-                    victim = units[event.victim] if event.victim is not None else None
-                    if victim is not None and victim.rules.overpressure_blend and victim.armor.kind == 'vehicle':
-                        details += ' · ' + tr('超压装甲判定')
+                    if event.blended_armor:
+                        details += ' · ' + caption(('超压装甲混合', 'Overpressure armor blending'))
                     else:
                         details += ' · ' + tr('超压按顶甲结算')
                 if event.offset:
@@ -2259,6 +2375,9 @@ class _BattleView:
         self.single_tabs.setTabEnabled(2, True)
         self.single_tabs.setCurrentIndex(2)
         self._latest_reports['single'] = report
+        self.scene.set_report(report)
+        self.scene_button.setEnabled(self._batch_cancel is None)
+        self.single_tabs.setTabEnabled(3, True)
         if not comparing and self.left.unit_id is not None and self.right.unit_id is not None:
             self._report_inputs['single'] = self._input_signature('single')
         self._refresh_report_stamp()
@@ -2269,6 +2388,16 @@ class _BattleView:
 
 
 class BattlePage(_BattleView, BasePage):
+    matrix_requested = Signal()
+
+    def __init__(self, dm, parent=None):
+        super().__init__(dm, parent)
+        self.matrix_button.clicked.connect(self._open_matrix)
+
+    def _open_matrix(self):
+        self._stop_playback()
+        self.matrix_requested.emit()
+
     def guide_active(self):
         return self._tour_overlay is not None
 
@@ -2282,6 +2411,7 @@ class BattlePage(_BattleView, BasePage):
 class BattleDialog(_BattleView, QDialog):
     def __init__(self, dm, parent=None):
         super().__init__(dm, parent)
+        self.matrix_button.hide()
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.WindowTitleHint
                             | Qt.WindowType.WindowSystemMenuHint | Qt.WindowType.WindowMinMaxButtonsHint
                             | Qt.WindowType.WindowCloseButtonHint)

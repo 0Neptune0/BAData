@@ -1,3 +1,6 @@
+from badata.i18n.i18n import tr
+
+
 class ComparisonEntries:
     """comparison / entries behavior for CompareDialog."""
 
@@ -52,6 +55,12 @@ class ComparisonEntries:
         if self.data_key == 'Units':
             return 'unit', self._comparison_unit(item)
         return {'Weapons': 'weapon', 'Ammunitions': 'ammo'}.get(self.data_key), item
+
+    def _entry_config_label(self, entry):
+        if self.data_key != "Units":
+            return ""
+        names = [option.get("Name") or f"#{option['Id']}" for option in self._entry_options(entry) or ()]
+        return " / ".join(names) or tr("无改装")
 
     def _refresh_entry_labels(self):
         """Use the same name, including the current configuration, in matrices and charts."""

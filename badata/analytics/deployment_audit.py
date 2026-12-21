@@ -14,9 +14,13 @@ def _profile(data, source):
         return None, 'unavailable'
     from badata.data.data_manager import DataManager, FILE_NAMES
     from badata.data.data_snapshot import read_common_snapshot, read_database_snapshot
+    from badata.core.freedom_arrow import FA_0914_VERSION, matches_fa_0914_database
     from badata.replay.replay_mod_catalog import find_replay_mod_catalog
+    from badata.replay.source_identity import confirmed_stock_resource_dir
 
     root, paths, pinned, expected_db, expected_tables = source
+    if pinned and data.freedom_match is None and not data.has_freedom_sidecar:
+        root = confirmed_stock_resource_dir(root)
     _, base, manifest = read_database_snapshot(root, FILE_NAMES)
     common = read_common_snapshot(root, manifest)
     fixed = (manifest['raw_sha256'] == expected_db and all(
@@ -25,7 +29,12 @@ def _profile(data, source):
     status = 'estimate'
     if data.freedom_match is not None or data.has_freedom_sidecar:
         catalog = find_replay_mod_catalog(data, None, base, paths)
-        if catalog is None or not fixed:
+        if catalog is None:
+            return None, 'mismatch'
+        if catalog.version == FA_0914_VERSION:
+            if pinned or not matches_fa_0914_database(manifest):
+                return None, 'mismatch'
+        elif not fixed:
             return None, 'mismatch'
         tables = catalog.tables
         # Matching the mod version does not identify the base client's GameConfig.

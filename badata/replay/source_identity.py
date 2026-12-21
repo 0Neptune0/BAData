@@ -19,6 +19,23 @@ CONFIRMED_AMMO_TABLES = {
 }
 
 
+def confirmed_stock_resource_dir(resource_dir):
+    """Locate the retained root snapshot for the pinned archive. Callers still verify all required hashes."""
+    import json
+    import re
+    from badata.core.freedom_arrow import FA_0914_DATABASE_SHA256
+
+    path = Path(resource_dir)
+    if path.parent.name == 'generations' and re.fullmatch('[0-9a-f]{32}', path.name):
+        try:
+            manifest = json.loads((path / 'database_manifest.json').read_bytes())
+            if isinstance(manifest, dict) and manifest.get('raw_sha256') == FA_0914_DATABASE_SHA256:
+                return path.parent.parent
+        except (OSError, ValueError):
+            pass
+    return path
+
+
 def stamp(path):
     stat = Path(path).stat()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns

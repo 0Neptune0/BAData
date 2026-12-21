@@ -1,7 +1,7 @@
-from PySide6.QtCore import QEvent, QMimeData, QTimer, Qt
+from PySide6.QtCore import QEvent, QMimeData, QTimer, Qt, Signal
 from PySide6.QtGui import QDrag
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget
-from badata.i18n.i18n import tr
+from badata.i18n.i18n import get_language, tr
 from badata_ui.motion import FadeIn
 
 
@@ -26,7 +26,7 @@ class DockTabButton(QPushButton):
 class FloatingTabWindow(QWidget):
     """承载被拖出标签栏页面的独立非模态窗口，关闭时把页面归还到原标签栏。"""
 
-    def __init__(self, owner, page, label, restore_index, pos=None, parent=None):
+    def __init__(self, owner, page, label, restore_index, pos=None, parent=None, *, workspace_size=None):
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.owner = owner
@@ -40,14 +40,23 @@ class FloatingTabWindow(QWidget):
         page.show()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
-        self.dock = dock = DockTabButton(tr('拖回标签栏 / 点击归位'), self)
+        self.dock = dock = DockTabButton(owner.dock_text(), self)
         dock.clicked.connect(self.close)
         layout.addWidget(dock, 0, Qt.AlignLeft)
         layout.addWidget(page)
-        hint = page.sizeHint()
-        self.resize(max(480, hint.width()), max(360, hint.height()))
-        if pos is not None:
-            self.move(pos)
+        if workspace_size is None:
+            hint = page.sizeHint()
+            self.resize(max(480, hint.width()), max(360, hint.height()))
+            if pos is not None:
+                self.move(pos)
+        else:
+            screen = QApplication.screenAt(pos) if pos is not None else None
+            bounds = (screen or parent.screen()).availableGeometry().adjusted(8, 36, -8, -8)
+            self.resize(min(bounds.width(), max(840, workspace_size.width())),
+                        min(bounds.height(), max(560, workspace_size.height())))
+            if pos is not None:
+                self.move(max(bounds.left(), min(pos.x(), bounds.right() - self.width())),
+                          max(bounds.top(), min(pos.y(), bounds.bottom() - self.height())))
 
     def closeEvent(self, event):
         # 关闭前先把页面归还到源标签栏（窗口设了 WA_DeleteOnClose）。
@@ -71,6 +80,10 @@ class DetachableTabWidget(QTabWidget):
     - 页面带上 detach_pinned 属性即为常驻页，不允许拖出。
     """
 
+    page_detaching = Signal(object)
+    page_detached = Signal(object)
+    page_restored = Signal(object)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMovable(True)
@@ -92,10 +105,15 @@ class DetachableTabWidget(QTabWidget):
         bar.setAcceptDrops(True)
         bar.installEventFilter(self)
 
+    def dock_text(self):
+        if self.tabBar().isHidden():
+            return 'Return to workspace' if get_language() == 'en' else '移回工作区'
+        return tr('拖回标签栏 / 点击归位')
+
     def retranslate_ui(self):
         self._float_marker.setText(tr('松开以打开独立窗口'))
         for window in self._floating_windows.values():
-            window.dock.setText(tr('拖回标签栏 / 点击归位'))
+            window.dock.setText(self.dock_text())
 
     def _floating_drag_window(self, event):
         source = event.source()
@@ -189,9 +207,11 @@ class DetachableTabWidget(QTabWidget):
         if current < 0:
             return
         label = self.tabText(current)
+        self.page_detaching.emit(page)
         self.removeTab(current)
         window = FloatingTabWindow(self, page, label, restore_index,
-                                   pos=drop_pos, parent=self.window())
+                                   pos=drop_pos, parent=self.window(),
+                                   workspace_size=self.size() if self.tabBar().isHidden() else None)
         key = id(page)
         self._floating_windows[key] = window
 
@@ -201,6 +221,7 @@ class DetachableTabWidget(QTabWidget):
 
         window.destroyed.connect(forget)
         window.show()
+        self.page_detached.emit(page)
 
     def _restore_detached_page(self, page, label, restore_index):
         self._floating_windows.pop(id(page), None)
@@ -211,6 +232,7 @@ class DetachableTabWidget(QTabWidget):
         index = self.insertTab(restore_index, page, label)
         self.setCurrentIndex(index)
         self._emphasize_tab(page)
+        self.page_restored.emit(page)
 
     def _emphasize_tab(self, page):
         index = self.indexOf(page)

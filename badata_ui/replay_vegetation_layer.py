@@ -324,7 +324,7 @@ def _vegetation_data(terrain, index, near, far, *, compact_memo=None):
     return VegetationData(terrain, index, meshes, boxes, instances, _sectors(boxes), diameters)
 
 
-def read_vegetation_layer(scene, *, ground=None, faceted=False, cancelled=None, prepack=False):
+def read_vegetation_layer(scene, *, ground=None, faceted=False, cancelled=None, prepack=False, progress=None):
     """Load inputs on a worker, optionally reusing verified stock heightfield tiles."""
     if not supports_stock_tree_terrain(scene) or (cancelled is not None and cancelled()):
         return None
@@ -335,23 +335,29 @@ def read_vegetation_layer(scene, *, ground=None, faceted=False, cancelled=None, 
     if terrain is None or (cancelled is not None and cancelled()):
         return None
     meshes = tuple(p.mesh for p in terrain.prototypes)
+    if progress:
+        progress('tree_index', 0, 0)
     index = build_index(terrain, ground)
     if cancelled is not None and cancelled():
         return None
     compact_memo = {}
+    if progress:
+        progress('tree_meshes', 0, 0)
     far = _far_meshes(scene, terrain, meshes, compact_memo=compact_memo)
     data = _vegetation_data(terrain, index, meshes, far, compact_memo=compact_memo)
     if cancelled is not None and cancelled():
         return None
-    return _prepack_vegetation(data, cancelled) if prepack else data
+    return _prepack_vegetation(data, cancelled, progress) if prepack else data
 
 
-def _pack_entries(terrain, rows, calculate, cancelled=None):
+def _pack_entries(terrain, rows, calculate, cancelled=None, progress=None):
     entries = bytearray()
     white = QColor('white')
     for i, row in enumerate(rows):
         if cancelled is not None and i % 256 == 0 and cancelled():
             return None
+        if progress and i % 4096 == 0:
+            progress('tree_instances', i, len(rows))
         (x, y, z), (right, up, forward) = terrain.authored_pose(row)
         entry = calculate(
             QVector3D(x - _CENTER, y, _CENTER - z),
@@ -359,13 +365,16 @@ def _pack_entries(terrain, rows, calculate, cancelled=None):
             QVector3D(0, degrees(atan2(-forward[0], right[0])), 0), white)
         entries.extend(_ENTRY.pack(*(v for vec in (entry.row0, entry.row1, entry.row2, entry.color,
                                                     entry.instanceData) for v in vec.toTuple())))
+    if progress:
+        progress('tree_instances', len(rows), len(rows))
     return bytes(entries)
 
 
-def _prepack_vegetation(data, cancelled):
+def _prepack_vegetation(data, cancelled, progress=None):
     try:
         # Native static function: only Qt value types, no scene object or thread affinity.
-        packed = _pack_entries(data.terrain, data.index.rows, QQuick3DInstancing.calculateTableEntry, cancelled)
+        packed = _pack_entries(data.terrain, data.index.rows, QQuick3DInstancing.calculateTableEntry,
+                               cancelled, progress)
     except (AttributeError, RuntimeError, TypeError, ValueError, OverflowError, MemoryError):
         # Keep the original on-demand path if the binding or allocation cannot prepack.
         return None if cancelled is not None and cancelled() else data

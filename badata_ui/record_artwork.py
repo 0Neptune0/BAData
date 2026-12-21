@@ -3,11 +3,12 @@ import atexit
 
 from PySide6.QtCore import QObject, QSize, QThreadPool, Qt, Signal, Slot
 from badata_ui.common.tasks import BackgroundTask
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QLabel
 from shiboken6 import isValid
 
 from badata.catalog.ba_icons import IconResolver
+from badata_ui.theme import orbit_colors
 
 # Replay-local bytes, filled by the matched package reader, never by the archive.
 REPLAY_ART_FIELD = '_replay_artwork_png'
@@ -23,9 +24,10 @@ _resolver = IconResolver()
 _pool = None
 
 
-def set_artwork_source(game_path):
+def set_artwork_source(game_path, *, mod_dir=None):
+    """Publish a fresh lookup cache for the committed data source."""
     global _resolver
-    previous, _resolver = _resolver, IconResolver(game_path=game_path)
+    previous, _resolver = _resolver, IconResolver(game_path=game_path, mod_dir=mod_dir)
     if _pool is not None:
         # The same serial worker finishes old lookups before closing their files.
         _pool.start(previous.close)
@@ -119,22 +121,39 @@ class ArtworkIcons(QObject):
 
 
 class RecordArtwork(QLabel):
-    def __init__(self, max_size=(116, 64)):
+    def __init__(self, max_size=(116, 64), *, placeholder=None):
         super().__init__()
         self.setObjectName('RecordArtwork')
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.hide()
         self._max_size = max_size
+        self._placeholder = placeholder
         self._generation = 0
         self._pending = [None]
         pending = self._pending
         self.destroyed.connect(lambda *_: pending[0].set() if pending[0] is not None else None)
+
+    def paintEvent(self, event):
+        image = self.pixmap()
+        if not image.isNull():
+            bounds = image.deviceIndependentSize().toSize()
+            bounds += QSize(2 * self.margin(), 2 * self.margin())
+            rect = self.rect()
+            rect.setSize(bounds.boundedTo(rect.size()))
+            rect.moveCenter(self.rect().center())
+            with QPainter(self) as painter:
+                painter.setRenderHint(QPainter.Antialiasing)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(orbit_colors()['night']))
+                painter.drawRoundedRect(rect, 5, 5)
+        super().paintEvent(event)
 
     def set_record(self, kind, record):
         if self._pending[0] is not None:
             self._pending[0].set()
         self._generation += 1
         self.clear()
+        self.setMargin(0)
         self.hide()
         self._pending[0] = None
         if record is None:
@@ -146,9 +165,13 @@ class RecordArtwork(QLabel):
 
     @Slot(int, object)
     def _show_artwork(self, generation, data):
-        if generation != self._generation or not data:
+        if generation != self._generation:
             return
         image = _pixmap(data, self._max_size, self.devicePixelRatioF())
         if not image.isNull():
+            self.setMargin(3)
             self.setPixmap(image)
+            self.show()
+        elif self._placeholder:
+            self.setText(self._placeholder)
             self.show()

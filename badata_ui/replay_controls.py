@@ -9,7 +9,9 @@ from PySide6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget,
 )
 
+from badata.i18n.display_formats import replay_time
 from badata.i18n.i18n import tr
+from .replay_battle_strip import BattleStrip, _t
 from .replay_sensor import ReplaySensorWidget
 
 
@@ -28,7 +30,7 @@ class ReplayTimelineSlider(QSlider):
         self._scrub_tip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._scrub_tip.setTextFormat(Qt.PlainText)
         self._scrub_tip.setMargin(5)
-        self._scrub_tip.setStyleSheet('QLabel { color: white; background: #252733; border: 1px solid #3b525b; }')
+        self._scrub_tip.setProperty('orbit', 'strip')
         self.setMinimumHeight(self.sizeHint().height() + 18)
 
     def set_markers(self, checkpoints, _file_times, duration):
@@ -209,10 +211,25 @@ class ReplayControlsMixin:
         self.markers_button.toggled.connect(self.events.setVisible)
 
         self._playback_strip = QWidget()
+        self._playback_strip.setProperty('orbit', 'panel')
         self._playback_strip.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         strip = QVBoxLayout(self._playback_strip)
-        strip.setContentsMargins(0, 0, 0, 0)
+        strip.setContentsMargins(8, 4, 8, 4)
         strip.setSpacing(2)
+        self._battle_strip = BattleStrip()
+        self._battle_strip.jump.connect(self._jump_segment)
+        self._battle_strip.chart.selected.connect(lambda _: self._tactics.context_changed('interval'))
+        strip.addWidget(self._battle_strip)
+        position = QHBoxLayout()
+        self.time = QLabel('—')
+        self.time.setProperty('orbit', 'key')
+        position.addWidget(self.time)
+        self._seek_readout = QLabel()
+        self._seek_readout.setProperty('orbit', 'meta')
+        self._seek_readout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._seek_readout.setWordWrap(True)
+        position.addWidget(self._seek_readout, 1)
+        strip.addLayout(position)
         self.slider = ReplayTimelineSlider()
         self.slider.setAccessibleName(tr('回放时间轴'))
         self.slider.setToolTip(tr('蓝线：可用检查点；橙点：书签；紫标：所选事件。拖动预览，松开跳转。'))
@@ -223,6 +240,7 @@ class ReplayControlsMixin:
         controls = QHBoxLayout()
         self.previous = QPushButton(tr('上一检查点'))
         self.play = QPushButton(tr('播放'))
+        self.play.setProperty('orbit', 'primary')
         self.following = QPushButton(tr('下一检查点'))
         for button, callback, tooltip in (
             (self.previous, self._previous, '上一检查点（Page Up；普通回放也可按 ←）'),
@@ -242,6 +260,7 @@ class ReplayControlsMixin:
         self.speed.currentIndexChanged.connect(self._change_speed)
         controls.addWidget(self.speed)
         self.add_bookmark_button = QPushButton(tr('添加书签'))
+        self.add_bookmark_button.setToolTip('B')
         self.add_bookmark_button.setAutoDefault(False)
         self.add_bookmark_button.setEnabled(self._review.can_add_bookmark)
         self.add_bookmark_button.clicked.connect(self._review.add_bookmark)
@@ -258,20 +277,16 @@ class ReplayControlsMixin:
         self.stop_follow_button.clicked.connect(self._stop_following)
         self.stop_follow_button.hide()
         controls.addWidget(self.stop_follow_button)
-        self.time = QLabel('—')
-        controls.addWidget(self.time)
         strip.addLayout(controls)
-        self._seek_readout = QLabel()
-        self._seek_readout.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self._seek_readout.setMinimumHeight(self._seek_readout.fontMetrics().height())
-        strip.addWidget(self._seek_readout)
 
         # Diagnostic text is not part of the playback strip.
         readouts = QHBoxLayout()
         self.message_count = QLabel()
+        self.message_count.setProperty('orbit', 'meta')
         self.message_count.setToolTip(tr('播放游标之前的已解码会话消息条数，不代表单位或战斗事件数。'))
         readouts.addWidget(self.message_count)
         self.room_phase = QLabel()
+        self.room_phase.setProperty('orbit', 'meta')
         self.room_phase.setTextFormat(Qt.PlainText)
         self.room_phase.setToolTip(tr('回放会话中最后一条已解码的房间阶段。'))
         readouts.addWidget(self.room_phase)
@@ -282,8 +297,8 @@ class ReplayControlsMixin:
     def _handle_playback_shortcut(self, watched, event):
         kind = event.type()
         if (kind not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride)
-                or not isinstance(watched, QWidget) or watched.window() is not self
-                or QApplication.activeWindow() is not self or QApplication.activePopupWidget() is not None
+                or not isinstance(watched, QWidget) or not self.isVisible() or watched.window() is not self.window()
+                or QApplication.activeWindow() is not self.window() or QApplication.activePopupWidget() is not None
                 or self.slider.isSliderDown()):
             return False
         # Composite widgets can put focus on a child, including a table's cell editor.
@@ -300,11 +315,32 @@ class ReplayControlsMixin:
         key, modifiers = event.key(), event.modifiers()
         if key == Qt.Key_F and modifiers == Qt.ControlModifier:
             action = self._open_unit_search_shortcut
+        elif key in (Qt.Key_Left, Qt.Key_Right) and modifiers == Qt.ShiftModifier and self.slider.isEnabled():
+            base = self._seek_job.target if self._seek_job is not None else self._position
+            target = min(self._end, max(0, base + (-10_000 if key == Qt.Key_Left else 10_000)))
+            action = lambda: self._jump_segment(target, manual=True)
         elif modifiers != Qt.NoModifier:
             return False
+        elif key == Qt.Key_B and self.add_bookmark_button.isEnabled():
+            action = self.add_bookmark_button.click
+        elif key in (Qt.Key_M, Qt.Key_L) and self._tactics.toggle.isEnabled():
+            action = lambda: self._tactics.activate('los' if key == Qt.Key_L else 'measure')
+        elif key == Qt.Key_Escape and self._tactics.mode != 'browse':
+            action = lambda: self._tactics.activate('browse')
+        elif key == Qt.Key_Escape and self._window_state_before_fullscreen is None:
+            if self._battle_strip.loop.isChecked():
+                action = lambda: self._battle_strip.loop.setChecked(False)
+            elif self._follow_net_id is not None:
+                action = self._stop_following
+            elif self._selected_unit_id is not None:
+                action = lambda: self._tint_selected_unit(None)
+            elif self._drawer_open and self._narrow_detail:
+                action = lambda: self._toggle_review_drawer(False)
+            else:
+                return False
         elif key == Qt.Key_Space and not isinstance(focus, QAbstractButton):
             action = self.play.click
-        elif key in (Qt.Key_Left, Qt.Key_Right) and self.slider.isEnabled():
+        elif key in (Qt.Key_Left, Qt.Key_Right) and self.slider.isEnabled() and focus is not self._battle_strip.chart:
             direction = -1 if key == Qt.Key_Left else 1
             action = lambda: self._step_playback(direction)
         elif key in (Qt.Key_PageUp, Qt.Key_PageDown) and focus is not self.slider:
@@ -322,6 +358,22 @@ class ReplayControlsMixin:
             action()
         return True
 
+    def _jump_segment(self, target, *, manual=False):
+        if self._initial_replay_pending():
+            return
+        if manual:
+            self._battle_strip.loop.setChecked(False)
+        if self._scene_streams is None:
+            self._seek_previous_or_at(target)
+            return
+        previous = self._position
+
+        def done(actual):
+            self._show_seek_result(target, actual)
+            self._review.log_seek(target, actual, previous_ms=previous)
+
+        self.seek(target, on_done=done, navigation=True, resume=self._battle_strip.loop.isChecked())
+
     def _step_playback(self, direction):
         if not self._can_seek_exactly():
             (self.previous if direction < 0 else self.following).click()
@@ -336,11 +388,7 @@ class ReplayControlsMixin:
     def _format_seek_time(ms):
         if ms is None:
             return '—'
-        hours, remainder = divmod(ms, 3_600_000)
-        minutes, remainder = divmod(remainder, 60_000)
-        seconds, millis = divmod(remainder, 1_000)
-        clock = f'{minutes:02d}:{seconds:02d}.{millis:03d}'
-        return f'{hours:02d}:{clock}' if hours else clock
+        return replay_time(ms)
 
     def _show_scrub_preview(self, target):
         destination = self._seek_target(target)
@@ -378,7 +426,7 @@ class ReplayControlsMixin:
         self._fullscreen_escape.setAutoRepeat(False)
         self._fullscreen_escape.activated.connect(self._exit_3d_fullscreen)
         self._fullscreen_shortcut = QShortcut(Qt.Key.Key_F11, self)
-        self._fullscreen_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._fullscreen_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._fullscreen_shortcut.setAutoRepeat(False)
         self._fullscreen_shortcut.setEnabled(False)
         self._fullscreen_shortcut.activated.connect(self._toggle_3d_fullscreen)
@@ -390,9 +438,10 @@ class ReplayControlsMixin:
         if self._window_state_before_fullscreen is not None:
             self._exit_3d_fullscreen()
         elif self._view3d is not None and self.view3d_button.isChecked():
-            self._window_state_before_fullscreen = self.windowState() & ~Qt.WindowState.WindowFullScreen
+            window = self.window()
+            self._window_state_before_fullscreen = window.windowState()
             self._immersive_keyboard = False
-            self.showFullScreen()
+            window.showFullScreen()
             self._fullscreen_escape.setEnabled(True)
             self.fullscreen_button.setText(tr('退出全屏'))
             # Mouse tracking on the QQuickWidget ensures idle reveal receives
@@ -411,9 +460,7 @@ class ReplayControlsMixin:
         self.fullscreen_button.setText(tr('全屏'))
         self.immersion_button.hide()
         self._update_immersion()
-        self.showNormal()
-        if state & Qt.WindowState.WindowMaximized:
-            self.showMaximized()
+        self.window().setWindowState(state)
 
     def _immersion_active(self):
         return self._window_state_before_fullscreen is not None and self.immersion_button.isChecked()
@@ -443,7 +490,7 @@ class ReplayControlsMixin:
     def _handle_immersive_event(self, watched, event):
         if not hasattr(self, '_immersion_timer') or not self._immersion_active():
             return
-        if not isinstance(watched, QWidget) or watched.window() is not self:
+        if not isinstance(watched, QWidget) or watched.window() is not self.window() or not self.isVisible():
             return
         kind = event.type()
         if kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress):

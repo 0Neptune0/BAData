@@ -1,5 +1,6 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QTabWidget, QVBoxLayout, QWidget
+from badata_ui.charts.catalog import title as chart_title
 from badata.i18n.i18n import tr
 from badata_ui.charts.readout import ChartReadoutHost
 from badata_ui.charts.turn_radius import TurnRadiusArcWidget, TurnRadiusChartWidget
@@ -24,9 +25,9 @@ class TurnRadiusComparePanel(QWidget):
         self.chart_tabs = QTabWidget()
         self.sliders = []
         for chart, title in (
-                (self.curve_widget, tr("转弯半径比较图")),
-                (self.time_chart, tr("转弯时间比较图")),
-                (self.arc_widget, tr("转弯半径圆弧图"))):
+                (self.curve_widget, chart_title('Units', 'turn_radius')),
+                (self.time_chart, chart_title('Units', 'turn_time')),
+                (self.arc_widget, chart_title('Units', 'turn_arc'))):
             page = QWidget()
             page_layout = QVBoxLayout(page)
             page_layout.setContentsMargins(0, 0, 0, 0)

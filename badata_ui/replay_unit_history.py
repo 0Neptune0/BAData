@@ -22,6 +22,7 @@ class UnitHistoryEvent:
     other_net_id: int | None = None
     value: int | float | None = None
     source: str = ''
+    health: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +59,40 @@ class UnitHistoryIndex:
         """Return (NetId, main-stream creation ms), excluding boundary timestamps."""
         life = self._life_at(net_id, time_ms, checkpoint_ms)
         return None if life is None else (net_id, life.start)
+
+    def engagement(self, net_id, end_ms, *, loss=False, key=None):
+        """Include a recorded terminal event only for its verified main-stream life."""
+        if self.coverage_end_ms is None or end_ms > self.coverage_end_ms:
+            return ()
+        starts, lives = self._by_net.get(net_id, ((), ()))
+        if loss:
+            i = bisect_left(starts, end_ms) - 1
+            if i < 0:
+                return ()
+            life = lives[i]
+            if life.end != end_ms or not any(e.kind == 'death' and e.time_ms == end_ms for e in life.events):
+                return ()
+        else:
+            if key is None or key[0] != net_id or key[1] > end_ms:
+                return ()
+            i = bisect_left(starts, key[1])
+            if i == len(starts) or starts[i] != key[1]:
+                return ()
+            life = lives[i]
+            if life.end is not None and end_ms > life.end:
+                return ()
+        return life.events[bisect_left(life.times, end_ms - 10_000):bisect_left(life.times, end_ms + 1)]
+
+    def recorded_death(self, key, cursor_ms):
+        """Only a D1 on the selected lifetime can move the window to its end."""
+        net_id, start = key
+        starts, lives = self._by_net.get(net_id, ((), ()))
+        i = bisect_left(starts, start)
+        if i < len(starts) and starts[i] == start:
+            events = lives[i].events
+            if events and events[-1].kind == 'death' and events[-1].time_ms <= cursor_ms:
+                return events[-1].time_ms
+        return None
 
     def for_unit(self, net_id, time_ms, *, checkpoint_ms=None, limit=None):
         """Return earlier observations for the proven active lifetime only.
@@ -228,7 +263,8 @@ def build_unit_history(streams, firing_index=None, *, cancelled=None):
                     life = observed_life(drop.net_id, drop.instance_id, drop.time_ms)
                     if life is not None:
                         record(UnitHistoryEvent(drop.time_ms, 'health_drop', drop.net_id,
-                                                value=drop.before - drop.after, source='DD'), life)
+                                                value=drop.before - drop.after, source='DD',
+                                                health=(drop.before, drop.after)), life)
         except _LimitReached:
             truncated = True
 

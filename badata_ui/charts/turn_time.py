@@ -2,6 +2,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy
+from badata_ui.charts.catalog import title as chart_title
 from badata.i18n.i18n import tr
 from badata_ui.chart_exploration import ChartSample
 from badata_ui.chart_legend import LegendChart
@@ -365,7 +366,7 @@ class TurnTimeChartWidget(LegendChart):
                               tr("速度 (km/h)"), tr("180°转弯时间 (秒)"))
 
         painter.setPen(chart_label())
-        self.draw_heading(painter, tr("转弯时间比较图"))
+        self.draw_heading(painter, chart_title('Units', 'turn_time'))
         painter.setBrush(Qt.NoBrush)
         self.draw_locked_readout(painter)
         self.draw_series_empty_state(painter, QRectF(margin_left, margin_top, plot_w, plot_h))

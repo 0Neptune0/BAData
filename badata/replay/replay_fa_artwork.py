@@ -1,9 +1,10 @@
-"""Read exact Freedom Arrow unit artwork from a verified, unopened CLR assembly.
+"""Read Freedom Arrow artwork from a verified, unopened CLR assembly.
 
 Only PE/CLI metadata and embedded resource bytes are interpreted; this module
 never loads the assembly. There is no PNG signature scan or name inference.
 """
 from collections.abc import Iterable
+from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -13,10 +14,11 @@ from struct import error as StructError, unpack_from
 
 from PIL import Image
 
-from badata.replay.replay_mod_catalog import ReplayModCatalog, _release
+from badata.core.freedom_arrow import release_key
+from badata.replay.replay_mod_catalog import ReplayModCatalog
 
 
-# The exact catalog and its verified payload define artwork, not a single FA patch.
+# A versioned catalog and its verified payload define the available artwork.
 _MOD = 'UserData/FreedomArrow'
 _RUNTIME = 'Mods/FreedomArrow.Runtime.dll'
 _MANIFEST_LIMIT = 4 * 1024 * 1024
@@ -135,7 +137,7 @@ def _pe_ranges(data):
     if not 0x48 <= header_size <= cli_size or not 0 < md_size <= _METADATA_LIMIT:
         raise ValueError('invalid CLI header')
     md, res = mapped(md_rva, md_size), mapped(res_rva, res_size)
-    return data[md:md + md_size], memoryview(data)[res:res + res_size]
+    return data[md:md + md_size], memoryview(data)[res:res + res_size], res
 
 
 def _metadata_streams(metadata):
@@ -173,8 +175,8 @@ def _metadata_streams(metadata):
 
 
 def _icon_offsets(data, wanted):
-    """Return unique requested key -> managed resource offset, and its backing view."""
-    metadata, resources = _pe_ranges(data)
+    """Return the relative offsets, the managed resource view and its file offset."""
+    metadata, resources, base = _pe_ranges(data)
     tables, strings = _metadata_streams(metadata)
     heap_flags, valid = _unpack('B1xQ', tables, 6, 10)
     pos, rows = 24, [0] * 64
@@ -186,7 +188,7 @@ def _icon_offsets(data, wanted):
     if count > _RESOURCE_COUNT_LIMIT:
         raise ValueError('excessive ManifestResource table')
     if not count:
-        return {}, resources
+        return {}, resources, base
     if heap_flags & 0x40:  # optional extra data before table rows
         pos += 4
     widths = {heap: 4 if heap_flags & (1 << i) else 2 for i, heap in enumerate((_S, _G, _B))}
@@ -227,7 +229,7 @@ def _icon_offsets(data, wanted):
         else:
             offsets[key] = (offset, kind)
             seen.add(key)
-    return offsets, resources
+    return offsets, resources, base
 
 
 def _asset_key(value):
@@ -239,6 +241,18 @@ def _asset_key(value):
         name = stem
     # Do not basename-match stock Unity asset paths against unrelated mod art.
     return name if name and not any(c in name for c in '/\\\0') else ''
+
+
+def borrowed_icons(catalog, unit_ids, artwork):
+    """Only pass image bytes to the replay card when versions differ."""
+    icons = {}
+    for row in catalog.tables.get('Units', ()):
+        uid = row.get('Id')
+        if uid in unit_ids:
+            images = tuple(artwork.get(_asset_key(row.get(field))) for field in ('ThumbnailFileName', 'PortraitFileName'))
+            if any(images):
+                icons[uid] = images
+    return icons
 
 
 def _thumbnail(resources, offset, kind):
@@ -287,6 +301,91 @@ def _read_payload(root, relative, limit):
     return data
 
 
+def _verified_runtime(root, hashes):
+    digest = hashes.get(_RUNTIME) if isinstance(hashes, dict) else None
+    if not isinstance(digest, str) or not _HASH.fullmatch(digest):
+        raise ValueError('missing FA artwork runtime hash')
+    dll = _read_payload(root, _RUNTIME, _DLL_LIMIT)
+    if sha256(dll).hexdigest() != digest.lower():
+        raise ValueError('FA artwork runtime mismatch')
+    return dll
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogIcon:
+    """Pin one resource, without retaining the full runtime or decoding all portraits."""
+    path: Path
+    offset: int
+    length: int
+    kind: str
+    digest: bytes
+
+    def png(self):
+        if self.path.resolve(strict=True) != self.path or not self.path.is_file():
+            return None
+        with self.path.open('rb') as stream:
+            stream.seek(self.offset)
+            raw = stream.read(self.length)
+        if len(raw) != self.length or sha256(raw).digest() != self.digest:
+            return None
+        return _thumbnail(raw, 0, self.kind)
+
+
+def catalog_icons(mod_dir):
+    """Index explicit, verified overlay fields for one active catalog, keyed by group and row."""
+    from .replay_fa_visuals import _expected_hash, _manifest_json, _regular_file
+    from .replay_mod_catalog import _package_identity
+
+    mod = Path(mod_dir).absolute()
+    root = mod.parent.parent
+    if mod != root / _MOD or mod.resolve(strict=True) != mod:
+        return {}
+    package = _package_identity(mod)
+    if not package or release_key(package[0]) is None:
+        return {}
+    version, hashes = package
+    bindings = {}
+    for table, fields in (
+        ('units', (('label', 'ThumbnailFileName'), ('portrait', 'PortraitFileName'))),
+        ('weapons', (('weapon', 'HUDIcon'),)),
+        ('ammunitions', (('ammo', 'HUDIcon'),)),
+    ):
+        relative = f'{_MOD}/constants/{table}.json'
+        try:
+            path = _regular_file(root, relative, _MANIFEST_LIMIT)
+            digest = _expected_hash(hashes, relative)
+            rows = _manifest_json(path, _MANIFEST_LIMIT, digest)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        for uid, row in rows.items():
+            if not isinstance(row, dict) or not re.fullmatch('[1-9][0-9]{0,9}', uid):
+                continue
+            for group, field in fields:
+                if key := _asset_key(row.get(field)):
+                    bindings[group, int(uid), key] = key
+        # In this release the verified #985 overlay names the white/user variants,
+        # while the same package ships its Black Eagle artwork without those tags.
+        if (table == 'units' and version == '0.9.14b'
+                and digest == 'b9ecb4c3ee155087f8d8687e358bfa49b566b1a33e2d7915cb25b59969d579e3'
+                and _expected_hash(hashes, _RUNTIME) == '35fe2f11de338333a9c66785cd0dc0f21172773dd61cfc81eb58bcb9e38ec612'):
+            bindings['label', 985, 'fa_black_eagle_white-label'] = 'fa_black_eagle-label'
+            bindings['portrait', 985, 'fa_black_eagle_user-portrait'] = 'fa_black_eagle-portrait'
+    if not bindings:
+        return {}
+    dll = _verified_runtime(root, hashes)
+    offsets, resources, base = _icon_offsets(dll, set(bindings.values()))
+    icons = {}
+    for key, (offset, kind) in offsets.items():
+        if offset + 4 > len(resources):
+            continue
+        size, = unpack_from('<I', resources, offset)
+        end = offset + 4 + size
+        if 0 < size <= _IMAGE_LIMIT and end <= len(resources):
+            icons[key] = CatalogIcon(root / _RUNTIME, base + offset, size + 4, kind,
+                                     sha256(resources[offset:end]).digest())
+    return {binding: icons[key] for binding, key in bindings.items() if key in icons}
+
+
 def read_fa_artwork(catalog: ReplayModCatalog | None, unit_ids: Iterable[int]) -> dict[str, bytes]:
     """Return available exact thumbnail/portrait keys for the requested catalog IDs.
 
@@ -296,7 +395,7 @@ def read_fa_artwork(catalog: ReplayModCatalog | None, unit_ids: Iterable[int]) -
     with the local payload manifest, not a signature or replay-asset provenance.
     Intended for a background worker: hashing the runtime reads over 100 MB.
     """
-    if catalog is None or catalog.root is None or _release(catalog.version) is None:
+    if catalog is None or catalog.root is None or release_key(catalog.version) is None:
         return {}
     ids = {uid for uid in unit_ids if type(uid) is int and uid > 0}
     if not ids:
@@ -316,15 +415,9 @@ def read_fa_artwork(catalog: ReplayModCatalog | None, unit_ids: Iterable[int]) -
                               .decode('utf-8-sig'), object_pairs_hook=_unique_object)
         if not isinstance(manifest, dict) or manifest.get('version') != catalog.version:
             return {}
-        hashes = manifest.get('sha256')
-        digest = hashes.get(_RUNTIME) if isinstance(hashes, dict) else None
-        if not isinstance(digest, str) or not _HASH.fullmatch(digest):
-            return {}
-        dll = _read_payload(root, _RUNTIME, _DLL_LIMIT)
         # Parse the immutable bytes that were checked, never a separately opened path.
-        if sha256(dll).hexdigest() != digest.lower():
-            return {}
-        offsets, resources = _icon_offsets(dll, wanted)
+        dll = _verified_runtime(root, manifest.get('sha256'))
+        offsets, resources, _ = _icon_offsets(dll, wanted)
     except (OSError, ValueError, RuntimeError, RecursionError):
         return {}
 

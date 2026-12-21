@@ -1,8 +1,9 @@
 """Decode the optional Freedom Arrow match sidecar (not the session clock)."""
 from dataclasses import dataclass
 from math import isfinite
-import re
 from struct import Struct
+
+from badata.core.freedom_arrow import FA_VERSION
 
 
 MATCH_MEMBER = 'freedom-arrow/match.json'
@@ -10,7 +11,6 @@ MAX_MATCH_BYTES = 256 * 1024
 OWN_MEMBER = 'aa/own.bin'
 MAX_OWN_BYTES = 32 * 1024 * 1024
 _OWN_HEADER = Struct('<iiBi')
-_VERSION = re.compile(r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:[-+][A-Za-z0-9._-]{1,24})?')
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +89,7 @@ def parse_freedom_match(raw, *, expected_fight=None):
     if type(expected_fight) is int and fight != expected_fight:
         raise ValueError('fight ID mismatch')
     version = raw.get('fa')
-    if version is not None and (not isinstance(version, str) or not _VERSION.fullmatch(version)):
+    if version is not None and (not isinstance(version, str) or not FA_VERSION.fullmatch(version)):
         raise ValueError('invalid mod version')
     seconds = raw.get('deploySeconds')
     if not _seconds(seconds):

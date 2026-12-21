@@ -14,7 +14,8 @@ from badata.replay.replay_buildings import decode_building_change
 from badata.replay.replay_reader import ReplayError, iter_native_packets, iter_session_messages
 from badata.replay.replay_scene import decode_destroy_id, decode_unit_deaths
 from badata.replay.replay_transforms import decode_creation_batch, decode_single_creation
-from badata.replay.replay_unit_identity import creation_owner_id
+from badata.replay.replay_unit_identity import creation_owner_id, creation_unit_id
+from badata_ui.chart_toolbar import chart_tool_row
 
 
 _LABELS = {
@@ -41,6 +42,9 @@ class ReplayEvent:
     remain_index: int | None = None
     room_phase: bool = False
     faction: str | None = None
+    player_id: int | None = None
+    unit_id: int | None = None
+    birth_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,32 +79,39 @@ class ReplayEventIndex:
         return self._by_kind_and_id.get((kind, entity_id), ())
 
 
-def _packet_events(time_ms, code, kind, payload, player_sides, active_sides):
+def _packet_events(time_ms, code, kind, payload, player_sides, active):
     if code in (0xcb, 0xd2):
         records = (decode_creation_batch(bytes(payload)) if code == 0xcb
                    else (decode_single_creation(bytes(payload)),))
         events = []
         for row in records:
-            active_sides.pop(row.net_id, None)  # NetIds can be reused, even by non-units.
+            active.pop(row.net_id, None)  # NetIds can be reused, even by non-units.
             if row.type_name != 'Unit':
                 continue
-            faction = None
-            if player_sides:
-                try:
-                    owner = creation_owner_id(row.custom_data)
-                    faction = player_sides.get(owner) if owner else None
-                except ReplayError:
-                    pass  # Keep the event; only its affiliation is unavailable.
-            if faction is not None:
-                active_sides[row.net_id] = faction
-            events.append(ReplayEvent(time_ms, 'create', row.net_id, faction=faction))
+            try:
+                owner = creation_owner_id(row.custom_data) or None
+            except ReplayError:
+                owner = None
+            try:
+                unit_id = creation_unit_id(row.custom_data)
+            except ReplayError:
+                unit_id = None
+            birth = ReplayEvent(time_ms, 'create', row.net_id, faction=player_sides.get(owner),
+                                player_id=owner, unit_id=unit_id, birth_ms=time_ms)
+            active[row.net_id] = birth
+            events.append(birth)
         return events
-    if code == 0xd4:
-        net_id = decode_destroy_id(payload)
-        return (ReplayEvent(time_ms, 'remove', net_id, faction=active_sides.pop(net_id, None)),)
-    if code == 0xd1:
-        return (ReplayEvent(time_ms, 'death', net_id, faction=active_sides.pop(net_id, None))
-                for net_id in decode_unit_deaths(payload))
+    if code in (0xd4, 0xd1):
+        kind = 'remove' if code == 0xd4 else 'death'
+        ids = (decode_destroy_id(payload),) if code == 0xd4 else decode_unit_deaths(payload)
+        events = []
+        for net_id in ids:
+            birth = active.pop(net_id, None)
+            events.append(ReplayEvent(time_ms, kind, net_id, faction=birth.faction if birth else None,
+                                      player_id=birth.player_id if birth else None,
+                                      unit_id=birth.unit_id if birth else None,
+                                      birth_ms=birth.time_ms if birth else None))
+        return events
     if code == 0 and kind in (0x53, 0x54):
         row = decode_building_change(payload)
         return (ReplayEvent(time_ms, 'damage' if kind == 0x53 else 'remnant', row.building_id,
@@ -124,7 +135,7 @@ def build_event_index(data, streams, *, cancelled=None):
     truncated = False
     player_sides = {owner: side for owner, side in getattr(data, 'player_sides', ())
                     if side in ('Alpha', 'Bravo')}
-    active_sides = {}
+    active = {}
     check_cancelled()
     if streams is not None:
         try:
@@ -133,7 +144,7 @@ def build_event_index(data, streams, *, cancelled=None):
                 for code, kind, payload in iter_native_packets(packet):
                     check_cancelled()
                     try:
-                        for row in _packet_events(time_ms, code, kind, payload, player_sides, active_sides):
+                        for row in _packet_events(time_ms, code, kind, payload, player_sides, active):
                             if len(rows) >= _MAX_NATIVE_ROWS:
                                 truncated = True
                                 break
@@ -143,7 +154,7 @@ def build_event_index(data, streams, *, cancelled=None):
                     except ValueError:  # Creation decoders may raise plain ValueError.
                         invalid_packets += 1
                         if code in (0xcb, 0xd2, 0xd4, 0xd1):
-                            active_sides.clear()  # A lifecycle gap invalidates the known live-ID map.
+                            active.clear()  # A lifecycle gap invalidates the known live-ID map.
                     if truncated:
                         break
                 if truncated:
@@ -199,6 +210,7 @@ class ReplayEventBrowser(QWidget):
         self._faction = QComboBox()
         self._faction.setAccessibleName(tr('事件阵营筛选'))
         self._entity_id = QLineEdit()
+        self._entity_id.setClearButtonEnabled(True)
         self._entity_id.setMaxLength(12)
         self._entity_id.setPlaceholderText(tr('NetId / 建筑 ID'))
         self._entity_id.setAccessibleName(tr('事件 ID 筛选'))
@@ -210,10 +222,12 @@ class ReplayEventBrowser(QWidget):
         if embedded:
             layout.addWidget(self._entity_id)
         self._status = QLabel()
+        self._status.setProperty('orbit', 'meta')
         self._status.setTextFormat(Qt.TextFormat.PlainText)
         self._status.setWordWrap(True)
         layout.addWidget(self._status)
         self._table = QTableWidget(0, 5)
+        self._table.setAlternatingRowColors(True)
         self._table.setHorizontalHeaderLabels([tr(label) for label in ('时间 (ms)', '事件', 'ID', '阵营', '详情')])
         if embedded:
             self._table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -225,15 +239,17 @@ class ReplayEventBrowser(QWidget):
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self._table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self._table)
-        footer = QHBoxLayout()
+        footer_row, footer = chart_tool_row()
         self._prev = QPushButton(tr('上一页'))
         self._next = QPushButton(tr('下一页'))
         self._seek = QPushButton(tr('跳转到事件'))
+        self._seek.setProperty('orbit', 'primary')
+        self._prev.setProperty('orbit', 'plain')
+        self._next.setProperty('orbit', 'plain')
         for button in (self._prev, self._next, self._seek):
             button.setAutoDefault(False)
             footer.addWidget(button)
-        footer.addStretch(1)
-        layout.addLayout(footer)
+        layout.addWidget(footer_row)
         self._kind.currentIndexChanged.connect(self._refilter)
         self._faction.currentIndexChanged.connect(self._refilter)
         self._entity_id.textChanged.connect(self._refilter)

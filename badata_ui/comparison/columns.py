@@ -1,6 +1,7 @@
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QMenu
 from badata.i18n.i18n import tr
+from badata_ui.common.static_copy import caption
 from badata_ui.charts.comparison import ComparisonBarChartWidget
 from badata_ui.charts.performance import MultiUnitDPSChartWidget
 
@@ -9,6 +10,7 @@ class ComparisonColumns:
     """comparison / columns behavior for CompareDialog."""
 
     def _update_drop_hint(self):
+        self._update_document_title()
         drop_zone = getattr(self, "drop_zone", None)
         if drop_zone is None:
             return
@@ -32,10 +34,15 @@ class ComparisonColumns:
         was_baseline = self.baseline_key == entry_key
         if was_baseline:
             self.baseline_key = None
-        self._removed_item = (index, entry, was_baseline, self._entry_seq)
+        self._removed_item = (index, entry, was_baseline, self._entry_seq, None)
         self._refresh_after_items_changed()
+        self._show_undo(entry, was_baseline)
+
+    def _show_undo(self, entry, was_baseline, replacement=False):
+        self._undo_button.setText(caption(('撤销替换', 'Undo replacement')) if replacement else tr('撤销移除'))
         name = entry.get("__display") or entry.get("Name") or entry.get("HUDName") or str(entry.get("Id"))
-        message = tr('已从对比中移除：{name}').format(name=name)
+        message = (caption(('已替换对手。', 'Opponent replaced.')) if replacement else
+                   tr('已从对比中移除：{name}').format(name=name))
         if was_baseline:
             message += ' · ' + tr('基准已清除')
         self._undo_label.setText(message)
@@ -45,9 +52,13 @@ class ComparisonColumns:
     def _undo_compare_removal(self):
         if self._removed_item is None:
             return
-        index, entry, was_baseline, seq_at_removal = self._removed_item
+        index, entry, was_baseline, seq_at_removal, replacement = self._removed_item
         self._removed_item = None
         key = self._entry_key(entry)
+        if replacement is not None:
+            self.items[:] = [item for item in self.items if self._entry_key(item) != replacement]
+            if self.baseline_key == replacement:
+                self.baseline_key = key
         options = self._options_signature(entry.get("__options")) if self.data_key == "Units" else None
         existing = next((item for item in self.items if self._entry_key(item) > seq_at_removal
                          and item.get("Id") == entry.get("Id")
@@ -113,12 +124,6 @@ class ComparisonColumns:
         self._locate_comparison_column(self._entry_key(entry))
         return True
 
-    def _entry_config_label(self, entry):
-        if self.data_key != "Units":
-            return ""
-        names = [option.get("Name") or f"#{option['Id']}" for option in self._entry_options(entry) or ()]
-        return " / ".join(names) or tr("无改装")
-
     def _column_menu(self, header, column, global_position):
         if not 0 < column <= len(self.items):
             return
@@ -156,9 +161,39 @@ class ComparisonColumns:
         entry["__options"] = options
         self._request_rebuild()
 
+    def _sync_baseline_choice(self):
+        if hasattr(self, 'replace_opponent'):
+            self.replace_opponent.setEnabled(len(self.items) == 2)
+            self.replace_opponent.setToolTip(caption(('仅限两列。未选基准时保留首列。',
+                                                       'For two columns. Keeps the first when no baseline is pinned.')))
+        if hasattr(self, 'radar_button'):
+            self.radar_button.setEnabled(bool(self.items))
+        self.baseline_choice.clear()
+        self.baseline_choice.addItem(caption(('选择基准', 'Choose baseline')))
+        for item in self.items:
+            self.baseline_choice.addItem(self._display_name(item), self._entry_key(item))
+            index = self.baseline_choice.count() - 1
+            self.baseline_choice.setItemData(index, self._display_name(item), Qt.ToolTipRole)
+            if self._entry_key(item) == self.baseline_key:
+                self.baseline_choice.setCurrentIndex(index)
+
+    def _select_baseline(self, index):
+        self._set_baseline(self.baseline_choice.itemData(index))
+
+    def _copy_loadout(self):
+        entry = next((item for item in self.items if self._entry_key(item) == self.baseline_key), self.items[0])
+        if self.baseline_key is None:
+            self._set_baseline(self._entry_key(entry))
+        self._append_entry_copy(entry)
+        self._locate_comparison_column(self._entry_key(self.items[-1]))
+
     def _toggle_baseline(self, entry):
         key = self._entry_key(entry)
-        self.baseline_key = None if self.baseline_key == key else key
+        self._set_baseline(None if self.baseline_key == key else key)
+
+    def _set_baseline(self, key):
+        self.baseline_key = key
+        self._sync_baseline_choice()
         base_column = next((i for i, item in enumerate(self.items)
                             if self._entry_key(item) == self.baseline_key), None)
         for table in self.summary_tables.values():
@@ -170,11 +205,33 @@ class ComparisonColumns:
             for row in range(table.rowCount()):
                 cells = [table.item(row, col) for col in range(1, table.columnCount())]
                 base = cells[base_column].data(Qt.UserRole + 2) if base_column is not None else None
+                self._pin_reading(table, row, base_column)
                 for index, cell in enumerate(cells):
                     self._set_matrix_delta(cell, base if index != base_column else None)
             table.resizeRowsToContents()
             table.horizontalHeader().viewport().update()
         self._update_compare_context()
+
+    def _order_columns(self, table, descending):
+        # Move visual sections only. Logical indexes identify the original loadouts.
+        columns = list(range(1, len(self.items) + 1))
+        row = table.currentRow()
+        if descending is not None:
+            if row < 0 or table.isRowHidden(row):
+                self._flash_drop_hint(caption(('请先选中一个参数行。', 'Select a field first.')))
+                return
+            cells = {column: table.item(row, column) for column in columns}
+            present = [col for col in columns if cells[col].data(Qt.UserRole) != 'missing']
+            numeric = all(cells[col].data(Qt.UserRole + 2) is not None for col in present)
+            def reading(col):
+                return cells[col].data(Qt.UserRole + 2) if numeric else cells[col].data(Qt.UserRole + 1).casefold()
+            columns = sorted(present, key=reading, reverse=descending) + [
+                col for col in columns if cells[col].data(Qt.UserRole) == 'missing']
+        for matrix in self.summary_tables.values():
+            header = matrix.horizontalHeader()
+            for position, logical in enumerate(columns, 1):
+                header.moveSection(header.visualIndex(logical), position)
+            matrix.horizontalScrollBar().setValue(0)
 
     def _append_entry_copy(self, entry):
         """按当前配置复制一个对比项（同一单位可加入多次以比较不同配置）。"""

@@ -3,6 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from badata.data.mod_data import discover_mods, steam_user_data_dirs
 from badata.i18n.i18n import tr
+from badata.replay.replay_mod_catalog import ordered_mod_sources
 from badata_ui.record_artwork import set_artwork_source
 from pathlib import Path
 from badata_ui.app.source_session import SourceSession
@@ -24,7 +25,6 @@ class DataSourceActions:
         except (OSError, ValueError) as error:
             self.settings_page.show_resource_error(str(error))
             return
-        set_artwork_source(self.settings.get('unity_resource_path') or None)
         summary = self.dm.unity_resource_manifest.get("classes", {})
         self.settings_page.show_resource_status(
             f"{tr('解包完成，已加载 ')}{count}{tr(' 个资源对象。')} "
@@ -64,8 +64,9 @@ class DataSourceActions:
         try:
             self.mod_selector.clear()
             self.mod_selector.addItem(tr("原版数据"), None)
-            for path in mods:
-                self.mod_selector.addItem(path.name, str(path))
+            self._source_labels = dict(ordered_mod_sources(mods))
+            for path, label in self._source_labels.items():
+                self.mod_selector.addItem(label, str(path))
                 self.mod_selector.setItemData(self.mod_selector.count() - 1, str(path), Qt.ToolTipRole)
             index = self.mod_selector.findData(str(selected)) if selected is not None else 0
             self.mod_selector.setCurrentIndex(max(0, index))
@@ -92,11 +93,14 @@ class DataSourceActions:
         self.settings.set("mod_folder", saved_folder)
         self._scan_mod_sources()
 
+    def _source_label(self, path):
+        return self._source_labels.get(path, path.name) if path is not None else tr("原版数据")
+
     def _translate_mod_selector(self):
-        self.source_legend.setText(tr("数据源: ").rstrip())
-        self.mod_selector.setAccessibleName(self.source_legend.text())
+        self.mod_selector.setAccessibleName(tr("数据源: ").rstrip())
         self.mod_selector.setItemText(0, tr("原版数据"))
         self.mod_folder_button.setText(tr("模组目录…"))
+        self.mod_folder_button.setAccessibleName(tr("模组目录…"))
         self.mod_folder_button.setToolTip(tr("选择模组文件夹或包含多个模组的目录"))
         tooltip = (tr("模组加载失败: ") + self.mod_scan_error if self.mod_scan_error
                    else tr("选择要查看的模组数据"))
@@ -147,10 +151,15 @@ class DataSourceActions:
         self._ensure_source_session().finish(path, base_tables, snapshot, error)
 
     def _confirm_source_change(self):
-        return self.page_manager.can_close_all((PageId.DECK, PageId.BATTLE))
+        return self._can_close_documents() and self.page_manager.can_close_all((PageId.DECK, PageId.BATTLE))
 
     def _capture_source_selection(self):
-        active = self.tabs.currentWidget()
+        key = self.active_document_key()
+        if key is not None and self.stack.currentWidget().owner in self.catalog_owners:
+            doc = self.document(key)
+            uid = doc.displayed_uid
+            return doc.explorer, uid, self._source_record_name(doc.explorer, uid) if uid is not None else None
+        active = self.tabs.currentWidget() if self.stack.currentWidget() is self.tabs else None
         old_record = active.item_list.currentItem() if active in self.explorers else None
         old_id = old_record.data(Qt.UserRole) if old_record is not None else None
         old_name = self._source_record_name(active, old_id) if old_id is not None else None
@@ -159,8 +168,15 @@ class DataSourceActions:
     def _source_published(self, previous, selection):
         active, old_id, old_name = selection
         path = self.dm.mod_dir
+        # An open deck can rebuild immediately on reset. Install its matching
+        # artwork before any page queues a lookup against the new tables.
+        set_artwork_source(self.settings.get('unity_resource_path') or None, mod_dir=path)
+        self._discard_documents()
+        for pair in tuple(self._search_pairs.values()):
+            pair.close()
         self.page_manager.reset(PageId.DECK, confirmed=True)
         self._relation_history.clear()
+        self._relation_forward.clear()
         self._update_relation_return()
         if path is not None and self.mod_selector.findData(str(path)) < 0:
             self._scan_mod_sources()
@@ -168,7 +184,7 @@ class DataSourceActions:
             self._sync_mod_selector()
         self._refresh_data_views()
         if previous != path:
-            name = lambda source: source.name if source is not None else tr('原版数据')
+            name = self._source_label
             receipt = tr('已从 {previous} 切换到 {active}').format(previous=name(previous), active=name(path))
             if old_id is not None and old_id not in self.dm.id_maps.get(active.data_key, {}):
                 current = active.item_list.currentItem()
@@ -193,8 +209,7 @@ class DataSourceActions:
         self._source_details.setVisible(expanded)
 
     def _update_data_source_status(self):
-        def name(path):
-            return path.name if path is not None else tr('原版数据')
+        name = self._source_label
 
         active = name(self.dm.mod_dir)
         status = tr('当前数据源：{active}').format(active=active)
@@ -210,6 +225,16 @@ class DataSourceActions:
                 requested=name(path), active=active)
             technical_detail = tr('技术详情：{error}').format(error=detail)
         self._source_status.setText(status)
+        self._source_status.setVisible(bool(error or state and state.show_progress))
+        color = '#ff9774' if error else '#ffd370' if state and state.loading else '#83d4ab'
+        self.source_light.setText(f'<font color="{color}">●</font>')
+        self.source_light.setToolTip(status)
+        self.mod_selector.setToolTip(status + '\n' + self.dm.data_source_status())
+        if hasattr(self, 'navigation'):
+            version = self.dm.battle_rules.fa_version
+            code = 'STD' if self.dm.mod_dir is None else 'FA ' + version if version else 'MOD'
+            self.navigation.code.setText('BA–01  /  ' + code)
+            self.navigation.code.setToolTip(status)
         self._retry_source_button.setText(tr('重试切换'))
         self._retry_source_button.setVisible(error is not None)
         self._source_details_button.setText(tr('技术详情'))

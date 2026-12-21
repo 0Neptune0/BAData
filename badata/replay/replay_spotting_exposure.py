@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from math import isfinite
 from types import MappingProxyType
 
+from badata.core.freedom_arrow import FA_0914_VERSION
 from badata.replay.replay_firing_events import _message, decode_firing_record
 from badata.replay.replay_loadout_identity import build_replay_loadout_identities
 from badata.replay.replay_projectile_tracks import _decode_missile_descriptor
@@ -73,8 +74,9 @@ class ExposureModel:
     """Monotonic sample state. No input pair sees writes from its own sample."""
 
     def __init__(self, shot_events=(), *, cap=_CAP, decay=_DECAY, period_ms=_PERIOD_MS,
-                 spotted_penalty=_SPOTTED, fa_quiet=False):
+                 spotted_penalty=_SPOTTED, fa_quiet=False, quiet_before_first_shot=False):
         self._fa_quiet = fa_quiet
+        self._quiet_before_first_shot = quiet_before_first_shot
         self._last_shot = {}
         self._cap = cap
         self._decay = decay
@@ -140,7 +142,7 @@ class ExposureModel:
         # Only consume shots strictly before a sample; a recorded tie does
         # not describe the game's scan/write order. Replay second-grid decay
         # is applied before an increment in the same modeled tick.
-        # Build 512 applies a recorded shot immediately, even on a sample tie.
+        # For FA quiet rules, model a tied shot as already recorded.
         cutoff = ms + int(self._fa_quiet)
         while self._cursor < len(self._events) and self._events[self._cursor][0] < cutoff:
             time, key, amount = self._events[self._cursor]
@@ -158,8 +160,11 @@ class ExposureModel:
             self._flash[key] = tick, lo, hi
             penalty = self._spotted_penalty if key in spotted else _BASELINE
             if self._fa_quiet and key in spotted:
-                # Without a shot record, count only the observed lifetime.
-                result[key] = 1.2 if ms - self._last_shot.get(key, key[1]) >= 10000 else penalty
+                # Build 532 treats a missing last-shot entry as quiet. A
+                # missing replay anchor is only a proxy for that condition.
+                last = self._last_shot.get(key)
+                quiet = (self._quiet_before_first_shot or ms - key[1] >= 10000) if last is None else ms - last >= 10000
+                result[key] = min(1.2, penalty) if quiet else penalty
                 continue
             lo, hi = max(lo, penalty), max(hi, penalty)
             if hi - lo <= 1e-9:
@@ -240,4 +245,5 @@ def build_exposure_model(streams, tables, history, *, cancelled=None, identities
     if cancelled is not None and cancelled():
         raise InterruptedError('Replay exposure proxy cancelled')
     return ExposureModel(events, cap=cap, decay=decay, period_ms=period_ms,
-                         spotted_penalty=spotted_penalty, fa_quiet=fa_quiet)
+                         spotted_penalty=spotted_penalty, fa_quiet=fa_quiet,
+                         quiet_before_first_shot=fa_quiet and freedom and freedom_catalog.version == FA_0914_VERSION)

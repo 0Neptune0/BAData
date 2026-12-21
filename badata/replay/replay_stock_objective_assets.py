@@ -167,7 +167,7 @@ def _geometry(objects):
 
 
 def load_stock_objective_geometry(scene, scenario_name=None, objective_uids=None, *,
-                                  shared_missions_root=None):
+                                  shared_missions_root=None, spawn_records=None):
     """Return (center rows, footprint rows), or two empty tuples on mismatch.
 
     Pass the exact stock scenario name or ``None`` to derive it from the
@@ -196,38 +196,43 @@ def load_stock_objective_geometry(scene, scenario_name=None, objective_uids=None
         path = root / name / (name + '.bascr')
         if path.resolve(strict=True) != path:
             return _EMPTY
-        return _load_mission(path, scene, name, requested)
+        return _load_mission(path, scene, name, requested, spawn_records=spawn_records)
     except (OSError, TypeError, ValueError, RuntimeError):
         return _EMPTY
 
 
+def _fa_mission_path(root, hashes, name, guid):
+    from badata.replay.replay_fa_visuals import _verified_file
+    if (not re.fullmatch(r'\[FA\] [\w .\[\]()-]{1,150}', name) or name.endswith((' ', '.'))
+            or not re.fullmatch(r'[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}', guid)
+            or root != root.parent.parent / 'UserData/FreedomArrow'):
+        raise ValueError('invalid Freedom Arrow scenario')
+    relative = f'UserData/FreedomArrow/scenarios/{name}/{name}.bascr'
+    path, _ = _verified_file(root.parent.parent, hashes, relative, _MAX_ARCHIVE)
+    return path
+
+
 def load_fa_objective_geometry(data, catalog):
     """Only use a verified, exact-version scenario with the full recorded zone set."""
-    from badata.replay.replay_fa_visuals import _manifest_json, _regular_file, _verified_file, _PACKAGE_LIMIT
+    from badata.replay.replay_fa_visuals import _manifest_json, _regular_file, _PACKAGE_LIMIT
     seed = getattr(getattr(data, 'freedom_own', None), 'objective_seed', None)
     scenario = getattr(data, 'fa_scenario', None)
     if (not scenario or not seed or not getattr(catalog, 'root', None)
             or catalog.version != getattr(data.freedom_match, 'version', None)):
         return _EMPTY
     name, guid = scenario
-    if (not re.fullmatch(r'\[FA\] [\w .\[\]()-]{1,150}', name) or name.endswith((' ', '.'))
-            or not re.fullmatch(r'[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}', guid)):
-        return _EMPTY
     try:
         root = Path(catalog.root).absolute()
         manifest = _manifest_json(_regular_file(root, 'payload-manifest.json', _PACKAGE_LIMIT), _PACKAGE_LIMIT)
         if manifest.get('version') != catalog.version or not isinstance(manifest.get('sha256'), dict):
             return _EMPTY
-        relative = f'UserData/FreedomArrow/scenarios/{name}/{name}.bascr'
-        if root != root.parent.parent / 'UserData/FreedomArrow':
-            return _EMPTY
-        path, _ = _verified_file(root.parent.parent, manifest['sha256'], relative, _MAX_ARCHIVE)
+        path = _fa_mission_path(root, manifest['sha256'], name, guid)
         return _load_mission(path, data.map_scene, name, dict(seed[1]), guid=guid)
     except (OSError, TypeError, ValueError, RuntimeError, KeyError):
         return _EMPTY
 
 
-def _load_mission(path, scene, name, requested, *, guid=None):
+def _load_mission(path, scene, name, requested, *, guid=None, spawn_records=None):
     try:
         info = path.stat()
         if not stat.S_ISREG(info.st_mode) or not 22 <= info.st_size <= _MAX_ARCHIVE:
@@ -249,9 +254,12 @@ def _load_mission(path, scene, name, requested, *, guid=None):
                     or head['v'] != 3 or type(head.get('GameMode')) is not int or head['GameMode'] != 2
                     or 'guid' not in head or head['guid'] != guid):
                 return _EMPTY
-            points, footprints = _geometry(_json_member(archive, archive.getinfo('objects.bam')))
+            objects = _json_member(archive, archive.getinfo('objects.bam'))
+            points, footprints = _geometry(objects)
         if requested is not None and set(requested) != {row[0] for row in points}:
             return _EMPTY
+        if spawn_records is not None:
+            spawn_records.extend(row for row in objects if row['_type'] in (3, 10))
         return points, footprints
     except (ImportError, OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError,
             OverflowError, zipfile.BadZipFile, zlib.error, EOFError):

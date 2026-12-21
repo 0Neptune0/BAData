@@ -12,7 +12,8 @@ from struct import pack
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from PySide6.QtCore import QByteArray, QAbstractListModel, QBuffer, QIODevice, QModelIndex, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QAbstractListModel, QBuffer, QEvent, QIODevice, QModelIndex, Qt, QTimer, QUrl, Signal
+from PySide6.QtWidgets import QToolTip
 from PySide6.QtGui import QQuaternion, QVector2D, QVector3D
 from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtQuick3D import QQuick3DGeometry, QQuick3DObject
@@ -31,6 +32,7 @@ from badata.replay.replay_projectile_tracks import PROJECTILE_TRAIL_MS
 from badata.replay.replay_reader import ReplayError
 from badata.replay.replay_infantry_mesh import SHARED_INFANTRY_KEY
 from badata.replay.replay_unit_identity import creation_unit_id
+from badata_ui.replay_sides import _creation_owner
 from badata.replay.replay_unit_mesh import UnitMesh, _FLOAT32_MAX
 from badata.battle.trajectory_preview import DIRECT, PROFILE_APEX_RATIOS, height_at_distance, profile_preview
 from badata.i18n.i18n import get_language, tr
@@ -180,10 +182,20 @@ class _UnitModels(QAbstractListModel):
 class _UnitThumbnails(_UnitModels):
     Anchor, AnchorSide = _UnitModels.Mesh, _UnitModels.Position
     FixedWing = _UnitModels.Side
+    Caption, Direction, NetId = FixedWing + 1, FixedWing + 2, FixedWing + 3
 
     def roleNames(self):
         return {self.NetId: b'unitNetId', self.Anchor: b'unitPosition', self.AnchorSide: b'unitSide',
-                self.Rotation: b'garrisonSlot', self.Scale: b'garrisonCount', self.FixedWing: b'fixedWing'}
+                self.Rotation: b'garrisonSlot', self.Scale: b'garrisonCount', self.FixedWing: b'fixedWing',
+                self.Caption: b'unitCaption', self.Direction: b'travelDirection'}
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if index.isValid() and role == self.NetId:
+            return self._rows[index.row()][0]
+        if index.isValid() and role in (self.FixedWing, self.Caption, self.Direction):
+            value = self._rows[index.row()][1][role - self.Anchor]
+            return list(value) if role == self.Caption else value
+        return super().data(index, role)
 
 
 class _ProjectileModels(_UnitModels):
@@ -276,6 +288,7 @@ class Replay3DView(QQuickWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.unit_tooltip = None
         self.setResizeMode(QQuickWidget.ResizeMode.SizeRootObjectToView)
         self._label_language = get_language()
         self.setInitialProperties({'viewportLabels': _viewport_labels(self._label_language)})
@@ -416,6 +429,27 @@ class Replay3DView(QQuickWidget):
         """Read the latest frame's immutable 3D model submission summary."""
         return self._unit_submission
 
+    def event(self, event):
+        kind = event.type()
+        if kind in (QEvent.KeyPress, QEvent.KeyRelease) and event.key() == Qt.Key_Alt:
+            if not event.isAutoRepeat() and self.rootObject() is not None:
+                self.rootObject().setProperty('detailOverride', kind == QEvent.KeyPress)
+            event.accept()
+            return True
+        if kind in (QEvent.FocusOut, QEvent.WindowDeactivate, QEvent.Hide) and self.rootObject() is not None:
+            self.rootObject().setProperty('detailOverride', False)
+        if kind == QEvent.ToolTip and self.unit_tooltip and self.rootObject() is not None:
+            point = event.pos()
+            root = self.rootObject()
+            net_id = None if root.property('tacticalPick') else root.hoverUnitAt(point.x(), point.y())
+            if net_id and (summary := self.unit_tooltip(int(net_id))):
+                QToolTip.showText(event.globalPos(), summary, self, msecShowTime=3000)
+            else:
+                QToolTip.hideText()
+                event.ignore()
+            return True
+        return super().event(event)
+
     def set_selected_unit(self, net_id: str | None) -> bool:
         """Request a model tint by decimal NetId string; None clears it.
 
@@ -427,6 +461,7 @@ class Replay3DView(QQuickWidget):
         selected = net_id or ''
         if selected != self._selected_net_id:
             self._selected_net_id = selected
+            self.rootObject().setProperty('priorityLabel', selected)
             if self._thumbnail_mode == 'selected':
                 self._sync_unit_thumbnails()
         return self._update_unit_tint()
@@ -438,6 +473,7 @@ class Replay3DView(QQuickWidget):
         followed = net_id or ''
         if followed != self._followed_net_id:
             self._followed_net_id = followed
+            self.rootObject().setProperty('followLabel', followed)
             if self._thumbnail_mode == 'selected':
                 self._sync_unit_thumbnails()
 
@@ -1510,7 +1546,8 @@ class Replay3DView(QQuickWidget):
         super().showEvent(event)
         self._refresh_viewport_labels()
 
-    def set_units(self, units, *, confirmed_sides=None, visual_poses=None, unit_records=None, garrison_thumbnails=()):
+    def set_units(self, units, *, confirmed_sides=None, visual_poses=None, unit_records=None, garrison_thumbnails=(),
+                  player_names=None):
         """Submit current identities, with optional draw-only pose overrides by NetId."""
         self._refresh_viewport_labels()
         # Cache only numeric conversions, not caller-owned unit or override objects.
@@ -1534,7 +1571,7 @@ class Replay3DView(QQuickWidget):
             unit_values = tuple(exact_vectors(unit.position, unit.rotation, unit.scale) for unit in units)
             pose_values = {key: exact_vectors(pose.position, pose.rotation) for key, pose in poses.items()}
             if None not in unit_values and None not in pose_values.values():
-                frame = units, unit_values, sides, pose_values, id(unit_records), garrison_thumbnails
+                frame = units, unit_values, sides, pose_values, id(unit_records), garrison_thumbnails, id(player_names), get_language()
         if frame is not None and frame == self._last_units:
             return self._last_model_candidates
         self._invalidate_clip_trial()
@@ -1542,16 +1579,34 @@ class Replay3DView(QQuickWidget):
         models = []
         thumbnail_candidates = {}
 
-        def add_thumbnail(net_id, unit_id, position, *, side=None, slot=-1, size=0):
+        def add_thumbnail(net_id, unit_id, position, *, side=None, slot=-1, size=0, entity=None):
             if position is None or counts[net_id] != 1:
                 return
             record = unit_records.get(unit_id, {}) if unit_records is not None else {}
             art = unit_artwork_key(record)
             has_art = any(art)
-            if slot >= 0 or has_art or unit_id in missing or unit_id is None:
-                anchor = (position, side if slot >= 0 else sides.get(net_id, ''), slot, size,
-                          slot < 0 and record.get('Type') == 16)
-                thumbnail_candidates[net_id] = anchor, art if has_art else None
+            name = record.get('HUDName') or record.get('Name') or f'#{net_id}'
+            status = entity.status if entity is not None else None
+            hp = status.health_points if status is not None else None
+            ammo = status.ammo if status is not None else None
+            player = ''
+            direction = QVector3D()
+            if entity is not None:
+                if player_names:
+                    player = player_names.get(active[entity.net_id, entity.custom_data][2], '')
+                # Only interpolated continuous samples certify movement. Heading alone cannot do so.
+                if (sample := poses.get(entity.net_id)) is not None:
+                    dx = sample.position[0] - entity.position[0]
+                    dz = sample.position[2] - entity.position[2]
+                    length = hypot(dx, dz)
+                    if isfinite(length) and length > 0.01:
+                        direction = QVector3D(dx / length, 0, -dz / length)
+            caption = (str(name), f'HP {hp:g}' if hp is not None else 'HP ?',
+                       tr('记录弹药：{count} 种').format(count=len(ammo)) if ammo is not None else tr('记录弹药：未知'),
+                       player or tr('未知玩家'))
+            anchor = (position, side if slot >= 0 else sides.get(net_id, ''), slot, size,
+                      slot < 0 and record.get('Type') == 16, caption, direction)
+            thumbnail_candidates[net_id] = anchor, art if has_art else None
 
         def position_only(unit):
             point = _scene_position(unit.position) if unit.position is not None else None
@@ -1564,8 +1619,9 @@ class Replay3DView(QQuickWidget):
             net_id = str(unit.net_id)
             key = unit.net_id, unit.custom_data
             if key in self._ids:
-                unit_id, asset_key = self._ids[key]
+                unit_id, asset_key, owner = self._ids[key]
             else:
+                owner = _creation_owner(unit.custom_data)
                 unit_id = asset_key = None
                 try:
                     unit_id = creation_unit_id(unit.custom_data)
@@ -1573,14 +1629,14 @@ class Replay3DView(QQuickWidget):
                                  else unit_id)
                 except ReplayError:
                     pass  # Unreadable creation data cannot identify a stock model.
-            active[key] = unit_id, asset_key
+            active[key] = unit_id, asset_key, owner
             if unit_id is None:
                 unresolved += 1
-                add_thumbnail(net_id, None, position_only(unit))
+                add_thumbnail(net_id, None, position_only(unit), entity=unit)
                 continue
             if asset_key not in self._models:
                 missing[unit_id] = missing.get(unit_id, 0) + 1
-                add_thumbnail(net_id, unit_id, position_only(unit))
+                add_thumbnail(net_id, unit_id, position_only(unit), entity=unit)
                 continue
             pose = poses.get(unit.net_id) if counts[net_id] == 1 else None
             rotation, scale = unit.rotation, unit.scale
@@ -1601,18 +1657,18 @@ class Replay3DView(QQuickWidget):
             if reason == 'rotation':
                 missing_rotation += 1
                 rejected_rotation += 1
-                add_thumbnail(net_id, unit_id, position_only(unit))
+                add_thumbnail(net_id, unit_id, position_only(unit), entity=unit)
                 continue
             if reason == 'scale':
                 missing_scale += 1
-                add_thumbnail(net_id, unit_id, position_only(unit))
+                add_thumbnail(net_id, unit_id, position_only(unit), entity=unit)
                 continue
             if unit_id in (389, 393):
                 lmtv_chassis += 1
             if unit_id in self._infantry_ids:
                 infantry_models += 1
             models.append((net_id, (self._models[asset_key], *transform, sides.get(net_id, ''))))
-            add_thumbnail(net_id, unit_id, transform[0])
+            add_thumbnail(net_id, unit_id, transform[0], entity=unit)
         for net_id, unit_id, position, side, slot, size in garrison_thumbnails:
             add_thumbnail(net_id, unit_id, QVector3D(*position), side=side, slot=slot, size=size)
         self._thumbnail_candidates = thumbnail_candidates

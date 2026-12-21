@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QComboBox, QCompleter, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QSlider,
     QVBoxLayout, QWidget,
 )
+from badata_ui.charts.catalog import title as chart_title
 from badata.battle.armor_mechanics import ARMOR_KINETIC, armor_for_ammo, armor_targeted, damage_multiplier
 from badata.battle.dps_mechanics import battle_armor_settings
 from badata.i18n.i18n import tr
@@ -203,7 +204,7 @@ class UnitResistanceChartPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
-        controls = QGroupBox(tr("单位抗性图表设置"))
+        controls = QGroupBox(tr("图表参数"))
         controls_layout = QVBoxLayout(controls)
         first_row = QHBoxLayout()
         first_row.addWidget(QLabel(tr("弹药型号:")))
@@ -255,7 +256,7 @@ class UnitResistanceChartPanel(QWidget):
         controls_layout.addLayout(second_row)
         layout.addWidget(controls)
 
-        self.chart = ComparisonBarChartWidget(tr("单位抗性 / 所需弹药数量"), [], tr("发"))
+        self.chart = ComparisonBarChartWidget(chart_title('Units', 'unit_resistance'), [], tr("发"))
         layout.addWidget(self.chart, 1)
         if self.selected_ammo is not None:
             self._set_ammo_by_id(self.selected_ammo.get("Id"))

@@ -1,13 +1,16 @@
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, QTimer, QVariantAnimation, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QRectF, QSize, QTimer, QVariantAnimation, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
-from badata.core.app_settings import FONT_SCALE_OPTIONS, MOTION_OPTIONS
+from badata.core.app_settings import (
+    ACCENT_OPTIONS, CATALOG_VIEWS, DENSITY_OPTIONS, FONT_SCALE_OPTIONS, MOTION_OPTIONS, THEME_OPTIONS,
+)
+from badata_ui.common.static_copy import caption
 from badata.i18n.i18n import tr
 from badata_ui.motion import animation_duration, motion_policy
-from badata_ui.theme import is_light_theme
+from badata_ui.theme import orbit_colors
 from pathlib import Path
 
 
@@ -20,9 +23,10 @@ class FrostedSegmentedControl(QWidget):
 
     changed = Signal(object)  # 选中的 value
 
-    def __init__(self, options, parent=None):
+    def __init__(self, options, parent=None, *, swatches=()):
         super().__init__(parent)
         self._options = [(str(label), value) for label, value in options]
+        self._swatches = swatches
         self._index = 0
         self._mask_pos = 0.0
         self.setFocusPolicy(Qt.StrongFocus)
@@ -79,7 +83,7 @@ class FrostedSegmentedControl(QWidget):
         font.setBold(True)
         metrics = QFontMetrics(font)
         text_w = max((metrics.horizontalAdvance(label) for label, _ in self._options), default=0)
-        width = (text_w + 26) * max(1, len(self._options))
+        width = (text_w + (44 if self._swatches else 26)) * max(1, len(self._options))
         return QSize(max(140, width), max(30, metrics.height() + 12))
 
     def _index_at(self, x):
@@ -112,14 +116,14 @@ class FrostedSegmentedControl(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        light = is_light_theme()
+        colors = orbit_colors()
 
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = 2.0
+        radius = 5.0
 
         # 金属面板轨道
-        track_fill = QColor("#DDD9CC" if light else "#11181C")
-        track_border = QColor("#969D94" if light else "#46545B")
+        track_fill = QColor(colors['strip'])
+        track_border = QColor(colors['ochre'] if self.hasFocus() else colors['line'])
         painter.setPen(QPen(track_border, 1))
         painter.setBrush(track_fill)
         painter.drawRoundedRect(rect, radius, radius)
@@ -132,29 +136,28 @@ class FrostedSegmentedControl(QWidget):
         mask_h = rect.height() - 6
         mask_x = rect.left() + 3 + self._mask_pos * seg_w
         mask_rect = QRectF(mask_x, rect.top() + 3, mask_w, mask_h)
-        mask_radius = 1.0
-        mask_fill = QColor("#F5F1E7" if light else "#25342D")
-        mask_border = QColor("#975411" if light else "#F2A900")
+        mask_radius = 3.0
+        mask_fill = QColor(colors['selected'])
+        mask_border = QColor(colors['key'])
         painter.setPen(QPen(mask_border, 1))
         painter.setBrush(mask_fill)
         painter.drawRoundedRect(mask_rect, mask_radius, mask_radius)
-        # 琥珀色状态指示线
-        painter.setPen(QPen(mask_border, 2))
-        painter.drawLine(
-            QPointF(mask_rect.left() + mask_radius, mask_rect.top() + 2),
-            QPointF(mask_rect.right() - mask_radius, mask_rect.top() + 2),
-        )
 
         # 文本
-        base_text = QColor("#505B56" if light else "#B8C4CC")
-        active_text = QColor("#975411" if light else "#F2A900")
+        base_text = QColor(colors['soft'])
+        active_text = QColor(colors['key'])
         font = self.font()
         for i, (label, _) in enumerate(self._options):
             cell = QRectF(rect.left() + seg_w * i, rect.top(), seg_w, rect.height())
             font.setBold(i == self._index)
             painter.setFont(font)
+            if self._swatches:
+                size = 13
+                x = max(cell.left() + 6, cell.center().x() - (painter.fontMetrics().horizontalAdvance(label) + 19) / 2)
+                painter.fillRect(QRectF(x, cell.center().y() - size / 2, size, size), QColor(self._swatches[i]))
+                cell.adjust(19, 0, 0, 0)
             painter.setPen(active_text if i == self._index else base_text)
-            painter.drawText(cell, Qt.AlignCenter, label)
+            painter.drawText(cell, Qt.AlignCenter, painter.fontMetrics().elidedText(label, Qt.ElideRight, int(cell.width()) - 8))
 
 
 class SettingsPage(QWidget):
@@ -162,6 +165,11 @@ class SettingsPage(QWidget):
 
     language_changed = Signal(str)
     theme_changed = Signal(str)
+    accent_changed = Signal(str)
+    density_changed = Signal(str)
+    catalog_view_changed = Signal(str)
+    help_requested = Signal()
+    dps_target_requested = Signal()
     font_scale_changed = Signal(int)
     motion_changed = Signal(str)
     background_changed = Signal(str)
@@ -182,8 +190,8 @@ class SettingsPage(QWidget):
         content_widget = QWidget()
         scroll_area.setWidget(content_widget)
         root = QVBoxLayout(content_widget)
-        root.setContentsMargins(24, 18, 24, 18)
-        root.setSpacing(16)
+        self.root = root
+        self._preferences = {}
 
         # 顶部：返回按钮 + 标题
         top_row = QHBoxLayout()
@@ -191,9 +199,15 @@ class SettingsPage(QWidget):
         self.back_btn.clicked.connect(self.back_requested.emit)
         top_row.addWidget(self.back_btn)
         title = QLabel(tr("应用设置"))
-        title.setStyleSheet("font-size: 20px; font-weight: bold;")
+        title.setProperty('orbit', 'title')
         top_row.addWidget(title)
         top_row.addStretch()
+        shortcuts = QPushButton(caption(('查看快捷键', 'Keyboard shortcuts')))
+        shortcuts.clicked.connect(lambda: self.help_requested.emit())
+        top_row.addWidget(shortcuts)
+        target = QPushButton(caption(('调整 DPS 目标', 'Edit DPS target')))
+        target.clicked.connect(lambda: self.dps_target_requested.emit())
+        top_row.addWidget(target)
         root.addLayout(top_row)
 
         # ---- 语言：两个按钮 ----
@@ -219,21 +233,40 @@ class SettingsPage(QWidget):
         current_lang = self.settings.get("language", "zh")
         (self.en_btn if current_lang == "en" else self.zh_btn).setChecked(True)
 
-        # ---- 界面外观：两个按钮 ----
         theme_group = QGroupBox(tr("界面外观"))
         theme_layout = QVBoxLayout(theme_group)
-        theme_hint = QLabel(tr("在深色与浅色外观之间切换。"))
-        theme_hint.setWordWrap(True)
-        theme_layout.addWidget(theme_hint)
-        # 半透明毛玻璃分段滑块：深色 / 浅色
-        self.theme_control = FrostedSegmentedControl([
-            (tr("深色模式"), "dark"),
-            (tr("浅色模式"), "light"),
-        ])
-        current_theme = self.settings.get("theme", "dark")
-        self.theme_control.set_index(self.theme_control.index_of_value(current_theme), animate=False)
-        self.theme_control.changed.connect(self._on_theme)
-        theme_layout.addWidget(self.theme_control, 0, Qt.AlignLeft)
+        display = QGridLayout()
+        display.setColumnStretch(1, 1)
+        theme_layout.addLayout(display)
+
+        def preference(key, title, labels, values, callback, swatches=()):
+            index = len(self._preferences)
+            label = QLabel(caption(title))
+            control = FrostedSegmentedControl(zip(map(caption, labels), values), swatches=swatches)
+            self._preferences[key] = control
+            control.setAccessibleName(label.text())
+            label.setBuddy(control)
+            control.changed.connect(callback)
+            display.addWidget(label, index, 0)
+            display.addWidget(control, index, 1, Qt.AlignRight)
+            return control
+
+        self.theme_control = preference(
+            'theme', ('座舱配色', 'Cockpit theme'),
+            (('跟随系统', 'System'), ('月白日间', 'Lunar day'), ('石墨夜间', 'Graphite night')),
+            THEME_OPTIONS, self.theme_changed.emit)
+        self.accent_control = preference(
+            'accent', ('强调色', 'Accent'),
+            (('任务橙', 'Mission orange'), ('冰川蓝', 'Glacier blue'), ('琥珀金', 'Amber')),
+            ACCENT_OPTIONS, self.accent_changed.emit, ('#FA6B36', '#57A9C8', '#E2A339'))
+        self.density_control = preference(
+            'density', ('信息密度', 'Density'), (('标准', 'Standard'), ('紧凑', 'Compact')),
+            DENSITY_OPTIONS, self.density_changed.emit)
+        self.catalog_control = preference(
+            'catalog_view', ('图鉴默认视图', 'Default catalog view'),
+            (('图鉴', 'Gallery'), ('紧凑', 'Compact'), ('参数表', 'Table')),
+            CATALOG_VIEWS, self._on_catalog_view)
+        self.sync_preferences()
         font_row = QHBoxLayout()
         font_label = QLabel(tr("界面字号"))
         self.font_scale_combo = QComboBox()
@@ -448,8 +481,20 @@ class SettingsPage(QWidget):
     def _on_language(self, button):
         self.language_changed.emit(button.property("lang_code"))
 
-    def _on_theme(self, code):
-        self.theme_changed.emit(code)
+    def sync_preferences(self):
+        for key, control in self._preferences.items():
+            value = self.settings.get(key)
+            if control.current_value() != value:
+                control.set_index(control.index_of_value(value), animate=False)
+            control.update()
+        compact = self.settings.get('density') == 'compact'
+        padding = 11 if compact else 18
+        self.root.setContentsMargins(padding, padding, padding, padding)
+        self.root.setSpacing(9 if compact else 14)
+
+    def _on_catalog_view(self, mode):
+        self.settings.set('catalog_view', mode)
+        self.catalog_view_changed.emit(mode)
 
     def _on_choose_background(self):
         path, _ = QFileDialog.getOpenFileName(

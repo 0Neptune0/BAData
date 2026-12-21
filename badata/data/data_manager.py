@@ -170,8 +170,8 @@ class DataManager(ConfigurationResolver, DataSession):
         text = f"{tr('数据源: ')}{self.table_source}\n{counts}"
         if self.mod_dir is not None:
             text += "\n" + tr("模组数据: ") + str(self.mod_dir)
-            if self.battle_rules.overpressure_blend:
-                text += "\n" + tr("机制档：Freedom Arrow（部分模拟）")
+            if self.battle_rules.is_freedom_arrow:
+                text += "\n" + tr("机制档：Freedom Arrow（部分模拟）") + " · " + self.battle_rules.fa_version
         if self.mod_error:
             text += "\n" + tr("模组加载失败: ") + self.mod_error
         if self.unity_configs and not self.using_extracted_tables:

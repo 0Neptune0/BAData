@@ -12,13 +12,12 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from badata.i18n.display_formats import replay_time
 from badata.i18n.i18n import get_language, tr
 
 
 def _format_time(ms):
-    minutes, rest = divmod(ms, 60_000)
-    seconds, millis = divmod(rest, 1000)
-    return f'{minutes:02d}:{seconds:02d}.{millis:03d}'
+    return replay_time(ms)
 
 
 @dataclass(frozen=True)

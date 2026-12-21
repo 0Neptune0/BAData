@@ -1,6 +1,7 @@
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy
+from badata_ui.charts.catalog import title as chart_title
 from badata.battle.armor_mechanics import (
     ARMOR_BYPASS, ARMOR_HEAT, ARMOR_KINETIC, armor_targeted, damage_multiplier,
     first_positive_range, penetration_at_distance,
@@ -648,6 +649,6 @@ class PenetrationDistanceChartWidget(LegendChart):
 
         # 图表参数
         painter.setPen(chart_label())
-        self.draw_heading(painter, tr("弹药穿深随距离变化"))
+        self.draw_heading(painter, chart_title('Ammunitions', 'penetration_distance'))
         painter.setBrush(Qt.NoBrush)
         self.draw_series_empty_state(painter, QRectF(margin_left, margin_top, plot_w, plot_h))

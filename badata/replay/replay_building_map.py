@@ -4,6 +4,11 @@ from math import atan2, cos, isfinite, radians, sin
 from struct import error as StructError, pack, unpack, unpack_from
 
 from badata.catalog.ba_icons import _addressables
+from badata.replay.replay_scene_scripts import checked_component
+
+
+_BANK_SCRIPT = ('SceneCompressorBank', 'SceneCompressor', 'Assembly-CSharp')
+_BANK_MANIFEST_ID = 10874
 
 
 def _f32(value):
@@ -31,7 +36,7 @@ def _building_id(values):
 
 
 def _bank_transforms(raw):
-    if unpack_from('<iq', raw, 16) != (1, 10874):
+    if unpack_from('<iq', raw, 16) != (1, _BANK_MANIFEST_ID):
         raise ValueError('Unexpected scene bank script')
     offset = 28
     for _ in range(2):
@@ -85,7 +90,8 @@ def _scene_banks(path, scene):
     try:
         env = Environment()
         files = {n['name']: SerializedFile(EndianBinaryReader(NodeStream(bundle, n)), env, n['name'])
-                 for n in bundle.nodes if n['name'] in ('globalgamemanagers', 'resources.assets')}
+                 for n in bundle.nodes if n['name'] in ('globalgamemanagers', 'resources.assets',
+                                                        'globalgamemanagers.assets')}
         manager = files['globalgamemanagers']
         assets = files['resources.assets']
         prefix = f'scenecompressor/{scene}/buildings/'
@@ -100,7 +106,10 @@ def _scene_banks(path, scene):
             external = ptr['m_FileID']
             if not 0 < external <= len(manager.externals) or manager.externals[external - 1].path != 'resources.assets':
                 raise ValueError('Unexpected scene bank reference')
-            yield suffix.removeprefix('building_'), assets.objects[ptr['m_PathID']].get_raw_data()
+            raw = checked_component(assets.objects[ptr['m_PathID']], files['globalgamemanagers.assets'], _BANK_SCRIPT)
+            # The placement manifests cover the entire bank, including the build-local
+            # script PathID. Canonicalize only this verified reference for those digests.
+            yield suffix.removeprefix('building_'), raw[:20] + pack('<q', _BANK_MANIFEST_ID) + raw[28:]
     finally:
         bundle.file.close()
 

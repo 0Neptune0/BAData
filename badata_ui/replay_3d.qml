@@ -36,6 +36,17 @@ Rectangle {
     signal cameraReleased()
     property int buildingCameraEditDepth: 0
     property string selectedUnitNetId: ""
+    property string priorityLabel: ""
+    property string followLabel: ""
+    property bool detailOverride: false
+    property bool tacticalPick: false
+    property bool tacticalHeight: false
+    property var tacticalLines: []
+    signal groundPicked(real x, real z)
+    signal groundMissed()
+    function hoverUnitAt(x: real, y: real): string {
+        return thumbnailLayer.thumbnailAt(x, y) || mouseSurface.unitAt(x, y)
+    }
     property bool showUnitThumbnails: true
     property var unitThumbnailSources: ({})
     property bool showCameraOverlay: true
@@ -163,6 +174,8 @@ Rectangle {
             tilingModeVertical: Texture.ClampToEdge
         }
         component SensorFacetMaterial: CustomMaterial {
+            property bool elevationTint: false
+            property vector2d elevationRange: Qt.vector2d(0, 1)
             property color sensorColor
             property real sensorRoughness: 1.0
             property real sensorSpecular: 0.0
@@ -183,6 +196,9 @@ Rectangle {
         }
         SensorFacetMaterial {
             id: griddedTerrainMaterial
+            elevationTint: root.tacticalHeight
+            elevationRange: Qt.vector2d(root.homeTarget.y - root.groundHalfExtent.y,
+                                        Math.max(1, 2 * root.groundHalfExtent.y))
             sensorColor: terrainMaterial.sensorColor
             terrainGridStrength: 0.21
             useForestMask: root.forestMaskEnabled
@@ -320,6 +336,7 @@ Rectangle {
             delegate: Model {
                 required property var modelData
                 id: terrainHitModel
+                objectName: modelData.objectName === "" ? "tacticalGround" : ""
                 required property int index
                 readonly property var garrisonDraws: root.mergedGarrisonDraws[index]
                 readonly property var mergedDrawMesh: garrisonDraws ? garrisonDraws.base : root.mergedBuildingDraws[index]
@@ -633,8 +650,20 @@ Rectangle {
         id: thumbnailLayer
         anchors.fill: parent
         clip: true
-        readonly property int tileWidth: 48
-        readonly property int tileHeight: 28
+        readonly property real zoomRatio: root.homeDistance / root.distance
+        property int level: 0
+        onZoomRatioChanged: {
+            // Hysteresis across the two thresholds keeps camera jitter from flipping the layout.
+            if (zoomRatio >= 5.0) level = 2
+            else if (zoomRatio < 1.65) level = 0
+            else if ((level === 2 && zoomRatio < 4.3) || (level === 0 && zoomRatio >= 2.0)) level = 1
+        }
+        readonly property int detail: root.detailOverride ? 2 : level
+        readonly property int tileWidth: detail === 0 ? 48 : detail === 1 ? 118 : 156
+        readonly property int tileHeight: detail === 0 ? 28 : detail === 1 ? 36 : 62
+        onDetailChanged: schedulePacking()
+        onTileWidthChanged: schedulePacking()
+        onTileHeightChanged: schedulePacking()
         readonly property int tileGap: 3
         property var packed: []
         function schedulePacking() { Qt.callLater(pack) }
@@ -650,13 +679,24 @@ Rectangle {
                 }
             }
             const byId = (a, b) => a.unitNetId < b.unitNetId ? -1 : a.unitNetId > b.unitNetId ? 1 : 0
-            rows.sort((a, b) => a.point.y - b.point.y || a.point.x - b.point.x || byId(a, b))
+            rows.sort((a, b) => b.priority - a.priority || a.point.y - b.point.y || a.point.x - b.point.x || byId(a, b))
             const stride = tileWidth + tileGap
             const pitch = tileHeight + tileGap
             const capacity = Math.floor((width + tileGap) / stride)
             const laneCount = Math.floor((height + tileGap) / pitch)
             const lanes = Array.from({length: laneCount}, () => [])
+            const groups = Object.create(null)
+            const counts = Object.create(null)
             for (const item of rows) {
+                if (!detail && !item.priority && item.unitSide) {
+                    const cell = item.unitSide + ":" + Math.floor(item.point.x / stride) + ":" + Math.floor(item.point.y / pitch)
+                    if (groups[cell]) {
+                        counts[groups[cell]]++
+                        continue
+                    }
+                    groups[cell] = item.unitNetId
+                    counts[item.unitNetId] = 1
+                }
                 const desiredY = item.point.y - tileHeight
                 let lane = -1
                 let nearest = Infinity
@@ -697,7 +737,8 @@ Rectangle {
                     const offset = Math.max(0, Math.min(maxOffset, block.total / block.count))
                     for (let i = block.first; i < block.first + block.count; ++i) {
                         const item = items[i]
-                        placed.push({netId: item.unitNetId, item: item, x: offset + i * stride, y: lane * pitch})
+                        placed.push({netId: item.unitNetId, item: item, x: offset + i * stride, y: lane * pitch,
+                                     count: counts[item.unitNetId] || 1})
                     }
                 }
             }
@@ -711,6 +752,12 @@ Rectangle {
         function thumbnailAt(x, y) {
             if (!root.showUnitThumbnails)
                 return ""
+            for (let i = thumbnailItems.count - 1; i >= 0; --i) {
+                const item = thumbnailItems.itemAt(i)
+                if (item && item.priority === 2 && item.visible && x >= item.x && x < item.x + item.width
+                        && y >= item.y && y < item.y + item.height)
+                    return item.unitNetId
+            }
             for (let i = thumbnailItems.count - 1; i >= 0; --i) {
                 const item = thumbnailItems.itemAt(i)
                 if (item && item.garrisonSlot >= 0 && item.visible && x >= item.x && x < item.x + item.width
@@ -743,6 +790,11 @@ Rectangle {
                 required property int garrisonSlot
                 required property int garrisonCount
                 required property bool fixedWing
+                required property var unitCaption
+                required property vector3d travelDirection
+                readonly property int priority: unitNetId === root.priorityLabel ? 2 : unitNetId === root.followLabel ? 1 : 0
+                onPriorityChanged: thumbnailLayer.schedulePacking()
+                readonly property int countHere: placement && !inGarrison && !floatingAircraft ? placement.count : 1
                 readonly property bool inGarrison: garrisonSlot >= 0
                 readonly property bool floatingAircraft: fixedWing && !inGarrison
                 readonly property vector3d anchorPoint: Qt.vector3d(unitPosition.x, unitPosition.y + (inGarrison ? 0 : 5), unitPosition.z)
@@ -771,26 +823,28 @@ Rectangle {
                 y: inGarrison ? point.y + 4 + Math.floor(garrisonSlot / columns) * (height + 2)
                    : floatingAircraft ? Math.max(0, Math.min(thumbnailLayer.height - height, point.y - height))
                    : placement ? placement.y : 0
-                z: inGarrison ? 1 : floatingAircraft ? -1 : 0
+                z: priority ? priority + 1 : inGarrison ? 1 : floatingAircraft ? -1 : 0
                 visible: eligible && (inGarrison || (floatingAircraft
                          ? thumbnailLayer.width >= width && thumbnailLayer.height >= height : !!placement))
                 Rectangle {
                     anchors.fill: parent
-                    visible: tile.inGarrison || artwork.status !== Image.Ready
-                    color: artwork.status === Image.Ready ? "#db222832"
+                    visible: tile.inGarrison || thumbnailLayer.detail > 0 || artwork.status !== Image.Ready
+                    color: artwork.status === Image.Ready || thumbnailLayer.detail > 0 ? "#ed152028"
                            : tile.unitSide === "blue" ? blueUnitMaterial.sensorColor
                            : tile.unitSide === "red" ? redUnitMaterial.sensorColor : "#9ca4ae"
                 }
                 Image {
                     id: artwork
-                    anchors.fill: parent
-                    anchors.margins: 1
+                    x: 1
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(parent.width - 2, 46)
+                    height: Math.min(parent.height - 2, 30)
                     source: root.unitThumbnailSources[tile.unitNetId] || ""
                     fillMode: Image.PreserveAspectFit
                 }
                 Text {
                     anchors.centerIn: parent
-                    visible: !tile.inGarrison && artwork.status !== Image.Ready
+                    visible: (tile.inGarrison || thumbnailLayer.detail === 0) && artwork.status !== Image.Ready
                     text: tile.unitNetId
                     color: "#101419"
                     font.pixelSize: 10
@@ -798,12 +852,81 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     fontSizeMode: Text.HorizontalFit
                 }
+                Column {
+                    visible: !tile.inGarrison && thumbnailLayer.detail > 0
+                    x: artwork.status === Image.Ready ? 49 : 5
+                    width: Math.max(0, parent.width - x - (tile.travelDirection.length() > 0 ? 15 : 3))
+                    anchors.verticalCenter: parent.verticalCenter
+                    Text {
+                        width: parent.width
+                        color: "#f4f7fb"
+                        textFormat: Text.PlainText
+                        text: tile.unitCaption[0]
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        width: parent.width
+                        color: "#c3dbe6"
+                        textFormat: Text.PlainText
+                        text: tile.unitCaption[1]
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        visible: thumbnailLayer.detail === 2
+                        width: parent.width
+                        color: "#c3dbe6"
+                        textFormat: Text.PlainText
+                        text: tile.unitCaption[2]
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        visible: thumbnailLayer.detail === 2
+                        width: parent.width
+                        color: "#e2c48e"
+                        textFormat: Text.PlainText
+                        text: tile.unitCaption[3]
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+                }
+                Rectangle {
+                    visible: tile.countHere > 1
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 15
+                    width: countText.implicitWidth + 6
+                    color: "#111921"
+                    Text {
+                        id: countText
+                        anchors.centerIn: parent
+                        text: "×" + tile.countHere
+                        color: "#ffffff"
+                        font.pixelSize: 11
+                    }
+                }
+                Text {
+                    visible: thumbnailLayer.detail > 0 && !tile.inGarrison && tile.travelDirection.length() > 0
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 2
+                    text: "↑"
+                    color: "#ffd57a"
+                    font.pixelSize: 13
+                    rotation: {
+                        if (!visible) return 0
+                        const delta = viewport.mapFrom3DScene(tile.anchorPoint.plus(tile.travelDirection.times(10))).minus(tile.point)
+                        return Math.atan2(delta.x, -delta.y) * 180 / Math.PI
+                    }
+                }
                 Rectangle {
                     anchors.fill: parent
                     color: "transparent"
-                    border.color: tile.unitSide === "blue" ? blueUnitMaterial.sensorColor
+                    border.color: tile.priority ? "#ffc45d" : tile.unitSide === "blue" ? blueUnitMaterial.sensorColor
                                 : tile.unitSide === "red" ? redUnitMaterial.sensorColor : "#9ca4ae"
-                    border.width: 1
+                    border.width: tile.priority ? 2 : 1
                 }
             }
         }
@@ -882,9 +1005,103 @@ Rectangle {
             }
         }
     }
+    Canvas {
+        id: tactics
+        anchors.fill: parent
+        visible: root.tacticalLines.length > 0
+        property var layers: root.tacticalLines
+        property matrix4x4 cameraTransform: sensorCamera.sceneTransform
+        onCameraTransformChanged: if (visible) requestPaint()
+        onLayersChanged: requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
+        onPaint: {
+            const c = getContext("2d")
+            c.clearRect(0, 0, width, height)
+            c.font = "bold 13px sans-serif"
+            const labelBoxes = []
+            for (const line of layers) {
+                const points = []
+                let gap = false
+                for (const v of line.points) {
+                    const world = Qt.vector3d(v[0] - 4500, v[1], 4500 - v[2])
+                    const depth = sensorCamera.forward.dotProduct(world.minus(sensorCamera.scenePosition))
+                    const shown = depth > sensorCamera.clipNear && depth < sensorCamera.clipFar
+                    if (!shown) gap = true
+                    points.push(shown ? viewport.mapFrom3DScene(world) : null)
+                }
+                c.beginPath()
+                c.strokeStyle = line.color
+                c.fillStyle = line.color
+                c.lineWidth = line.grid ? 1 : 2
+                c.globalAlpha = line.grid ? .47 : 1
+                let previous = null
+                for (const p of points) {
+                    if (p && previous) c.lineTo(p.x, p.y)
+                    else if (p) c.moveTo(p.x, p.y)
+                    previous = p
+                }
+                if (line.fill && !gap) {
+                    c.closePath()
+                    c.globalAlpha = .18
+                    c.fill()
+                    c.globalAlpha = 1
+                }
+                c.stroke()
+                c.globalAlpha = 1
+                const tip = points[points.length - 1]
+                const tail = points[points.length - 2]
+                if (!tip) continue
+                if (line.arrow && tail) {
+                    const angle = Math.atan2(tip.y - tail.y, tip.x - tail.x)
+                    c.beginPath()
+                    c.moveTo(tip.x, tip.y)
+                    for (const delta of [-.44, .44])
+                        c.lineTo(tip.x - 13*Math.cos(angle + delta), tip.y - 13*Math.sin(angle + delta))
+                    c.closePath()
+                    c.fill()
+                }
+                if (line.label) {
+                    const w = c.measureText(line.label).width + 10
+                    let x = tip.x + 4, y = tip.y - 19
+                    if (line.spawn) {
+                        c.beginPath()
+                        c.moveTo(tip.x, tip.y - 7)
+                        c.lineTo(tip.x + 7, tip.y)
+                        c.lineTo(tip.x, tip.y + 7)
+                        c.lineTo(tip.x - 7, tip.y)
+                        c.closePath()
+                        c.fill()
+                        c.strokeStyle = "#101a26"
+                        c.stroke()
+                        let placed = false
+                        for (const offset of [[8,-21], [-w-8,-21], [8,0], [-w-8,0], [-w/2,-29], [-w/2,8]]) {
+                            x = tip.x + offset[0]
+                            y = tip.y + offset[1]
+                            if (x < 0 || y < 0 || x+w > width || y+21 > height) continue
+                            if (labelBoxes.some(b => x < b.right && x+w > b.x && y < b.bottom && y+21 > b.y)) continue
+                            placed = true
+                            break
+                        }
+                        if (!placed) continue
+                    } else {
+                        c.fillRect(tip.x - 2, tip.y - 2, 4, 4)
+                    }
+                    labelBoxes.push({x: x, y: y, right: x+w, bottom: y+21})
+                    c.fillStyle = "#101a26"
+                    c.fillRect(x, y, w, 21)
+                    c.fillStyle = line.color
+                    c.fillText(line.label, x + 5, y + 15)
+                }
+            }
+        }
+    }
     MouseArea {
+        id: mouseSurface
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton
+        cursorShape: root.tacticalPick ? Qt.CrossCursor : Qt.ArrowCursor
         property real lastX
         property real lastY
         property int dragButton
@@ -916,6 +1133,16 @@ Rectangle {
             lastClickedThumbnail = ""
             if (mouse.button !== Qt.LeftButton || movedSincePress || mouse.x !== lastX || mouse.y !== lastY)
                 return
+            if (root.tacticalPick) {
+                for (const result of viewport.pickAll(mouse.x, mouse.y)) {
+                    if (result.objectHit && result.objectHit.objectName === "tacticalGround") {
+                        root.groundPicked(result.scenePosition.x + 4500, 4500 - result.scenePosition.z)
+                        return
+                    }
+                }
+                root.groundMissed()
+                return
+            }
             const thumbnail = thumbnailLayer.thumbnailAt(mouse.x, mouse.y)
             if (pressedThumbnail !== thumbnail)
                 return
@@ -949,6 +1176,7 @@ Rectangle {
             lastY = mouse.y
         }
         onDoubleClicked: mouse => {
+            if (root.tacticalPick && mouse.button === Qt.LeftButton) return
             if (mouse.button === Qt.RightButton) {
                 root.cameraReleased()
                 root.resetCamera()

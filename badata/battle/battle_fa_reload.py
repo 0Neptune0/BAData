@@ -1,4 +1,4 @@
-"""Read-only Freedom Arrow 0.9.12 weapon-timing configuration.
+"""Read-only Freedom Arrow weapon-timing configuration.
 
 Call the loader only after recognizing a supported Freedom Arrow package. Each
 optional file is checked independently; an invalid file cannot enable its rule.

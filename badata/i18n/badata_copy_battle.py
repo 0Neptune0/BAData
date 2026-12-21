@@ -2,21 +2,15 @@
 
 COPY = {
     # Battle simulator: setup, run controls, and reports.
-    '单局': ('单局', 'Single battle'),
-    '批量': ('批量', 'Batch'),
-    '结果': ('结果', 'Results'),
+    '单局': ('单局模拟', 'Single battle'),
+    '批量': ('批量模拟', 'Batch simulation'),
+    '结果': ('模拟结果', 'Results'),
     '双方': ('双方', 'Both sides'),
-    '场景参数': ('场景设置', 'Scenario settings'),
+    '场景参数': ('交战设置', 'Engagement settings'),
     '运行批量': ('开始批量模拟', 'Run batch'),
     '设置扫描计划': ('设置距离扫描', 'Configure distance scan'),
-    '先设置范围和采样方式，再确认扫描计划与试验预算。': (
-        '选择扫描范围和采样方式，再核对计划和试验预算。',
-        'Choose the scan range and sampling method, then review the plan and trial budget.',
-    ),
-    '准备就绪后，点击「开始战斗」查看模拟结果。': (
-        '点击「开始战斗」运行模拟。',
-        'Select Start Battle to run the simulation.',
-    ),
+    '先设置范围和采样方式，再确认扫描计划与试验预算。': ('设置扫描范围和采样方式，核对试验次数。', 'Set the range and sampling method, then review the trial count.'),
+    '准备就绪后，点击「开始战斗」查看模拟结果。': ('设置交战双方后，选择「开始模拟」。', 'Set up both sides, then select Run simulation.'),
     '拖入空位添加；拖入已有单位的一方可替换。': (
         '拖入单位以添加或替换。',
         'Drop a unit to add or replace it.',
@@ -28,10 +22,7 @@ COPY = {
         'Models only verified rules for fixed engagements.',
     ),
     '每次运行随机生成种子': ('每次运行使用新的随机种子', 'Use a new random seed for each run'),
-    '每次开始战斗时生成种子；取消勾选可重跑上一场或输入其他种子。': (
-        '每场生成种子；取消勾选可复用或输入种子。',
-        'Generate a seed each battle. Clear to reuse or enter a seed.',
-    ),
+    '每次开始战斗时生成种子；取消勾选可重跑上一场或输入其他种子。': ('每次模拟使用新种子。取消勾选可复用上次的种子或手动输入。', 'Generate a seed for each run. Clear this option to reuse the last seed or enter one.'),
     '要复现同一结果，先恢复原报告的场景条件，再关闭随机生成并填入报告记录的种子。仅使用相同种子并不足够。': (
         '复现结果需恢复报告中的场景设置、关闭自动生成种子，并输入报告种子。',
         'Restore the reported scenario settings, turn off automatic seeds, and enter the reported seed.',
@@ -163,36 +154,6 @@ COPY = {
         '{side}’s highest sampled baseline win rate: {rate:.1%} at {distance:.12g} m',
     ),
     '使用批次第一颗种子重跑': ('使用批次的第一个试验种子重跑', 'Rerun with the batch’s first trial seed'),
-
-    # Comparison workspace and saved comparisons.
-    '搜索对比指标': ('搜索对比参数', 'Search comparison fields'),
-    '仅差异': ('只显示差异', 'Show differences only'),
-    '筛选矩阵中的参数行，不影响图表。': ('筛选参数行。', 'Filter parameter rows.'),
-    '仅从本次对比中移除，可撤销。': ('从对比中移除，可撤销。', 'Remove from comparison. Can be undone.'),
-    '对比页使用引导': ('对比操作引导', 'Comparison guide'),
-    '尚未添加对比项。将条目拖入上方区域，或从列表选中后打开对比。': ('尚未添加对比项。可将条目拖到上方，或在列表中选中条目后打开对比。', 'Nothing to compare yet. Drag items above or select them in the list and open the comparison.'),
-    '该对比页仅支持相同类型的条目': ('只能对比同类条目', 'Compare items of the same type only'),
-    '该配置已在对比中': ('该配置已在当前对比中。', 'This configuration is already in the comparison.'),
-    '每个对比项是一个胶囊，点击 ✕ 可从对比中移除。': ('点击 ✕ 从对比中移除，不会删除原始记录。', 'Select ✕ to remove an item from the comparison without deleting the original record.'),
-    '已保存。可从记录列表打开已保存的对比。': ('对比已保存。可从列表中的「已保存的对比」重新打开。', 'Comparison saved. Reopen it from Saved comparisons in the list.'),
-    '此对比需要另一数据源。请先切换到：': (
-        '请先切换到此对比的数据源：',
-        'Switch to this comparison’s data source first:',
-    ),
-    '以下条目或配置已不存在。是否只打开其余条目？': (
-        '以下条目或配置已不可用。要打开其余条目吗？', 'These items or configurations are no longer available. Open the remaining items?',
-    ),
-    '更改全局 DPS 目标？': ('更改全局 DPS 目标？', 'Change the global DPS target?'),
-    '应用设置并打开': ('应用设置并打开', 'Apply and open'),
-    '取消打开': ('取消', 'Cancel'),
-    '打开此对比会将全局 DPS 目标改为保存时的设置。是否继续？': (
-        '此对比保存的目标与当前设置不同。打开后，其他页面的 DPS 估算也会使用保存的目标。',
-        'This comparison uses a different target. Opening it will also change the target used for DPS estimates on other pages.',
-    ),
-    '手动输入最终掩体减伤；0% 表示不计掩体。不自动套用地形、建筑或弹药无视掩体参数。': (
-        '手动输入最终掩体减伤；0% 为无减伤。',
-        'Enter final cover damage reduction; 0% means no reduction.',
-    ),
 
     # Chart controls, empty states, and trajectory qualifications.
     '查看工具': ('图表工具', 'Chart tools'),

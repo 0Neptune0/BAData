@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
 from badata.i18n.i18n import get_language, tr
@@ -48,6 +48,8 @@ class _LoadError(QWidget):
 
 
 class PageManager(QObject):
+    activated = Signal(object)
+
     def __init__(self, tabs, stack=None):
         super().__init__(tabs)
         self.tabs = tabs
@@ -96,6 +98,8 @@ class PageManager(QObject):
         return self._ids[tab]
 
     def _current_changed(self, index):
+        if self.stack is not None and self.stack.currentWidget() is not self.tabs:
+            return
         key = self._ids.get(self.tabs.widget(index))
         if key is not None and key not in self._errors:
             self.ensure_loaded(key)
@@ -172,15 +176,16 @@ class PageManager(QObject):
                 window.setWindowState(window.windowState() & ~Qt.WindowMinimized)
             window.raise_()
             window.activateWindow()
+        self.activated.emit(key)
         if not retry and key in self._errors:
             return None  # Show/currentChanged already tried this factory.
         return self.ensure_loaded(key)
 
-    def detach(self, key):
+    def detach(self, key, pos=None):
         tab = self._tabs[key]
         index = self.tabs.indexOf(tab)
         if index >= 0:
-            self.tabs._detach_page(tab, index)
+            self.tabs._detach_page(tab, index, pos)
 
     def restore(self, key):
         tab = self._tabs[key]

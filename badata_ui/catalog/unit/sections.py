@@ -1,10 +1,13 @@
 import json
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QGridLayout, QGroupBox, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QFrame, QGridLayout, QGroupBox, QLabel, QVBoxLayout
+from badata_ui.catalog.instruments import ArmorDiagram
+from badata_ui.catalog.unit.profiles import local
+from badata_ui.catalog.readings import name_of, target_text
 from badata.battle.combat_mechanics import firing_cycle
 from badata.battle.dps_mechanics import battle_armor_settings, dps_damage, dps_from_damage
 from badata.i18n.i18n import tr
-from badata_ui.catalog.presentation import _damage_source_text, _dps_steps
+from badata_ui.catalog.presentation import _damage_source_text, _dps_steps, loadout_dps
 from badata_ui.common.widgets import ClickableLabel
 
 
@@ -13,8 +16,17 @@ class UnitSections:
 
     def refresh_dps(self, *, blacklist_changed):
         self._update_dps_display()
+        if self.option_combo_map:
+            inactive = 'B' if self._ab_active == 'A' else 'A'
+            snapshots = ((self._ab_original, self._ab_baseline),
+                         (self._ab_choices[inactive], self._ab_readings[inactive]))
+            for indices, readings in snapshots:
+                selected = [options[i - 1] for options, i in zip(self.option_combo_map.values(), indices) if i > 0]
+                readings[tr('DPS')] = self._dps_text(*loadout_dps(self.current_unit_id, selected, self.dm))
+            self._refresh_loadout_summary()
         if blacklist_changed:
-            self._update_weapon_turret_section(self.current_effective_unit_id)
+            if self._armament_loaded:
+                self._update_weapon_turret_section(self.current_effective_unit_id)
             self._update_squad_members(self.current_effective_unit_id)
         else:
             for label in self.findChildren(QLabel, "UnitAmmoDps"):
@@ -32,15 +44,15 @@ class UnitSections:
             groups.setdefault(weapon.get('Id', id(weapon)), []).append(pair)
         for group in groups.values():
             w_rec = group[0]['weapon']
-            w_name = w_rec.get('Name') or f"Weapon ID:{w_rec.get('Id')}"
+            w_name = name_of(w_rec)
             frame = QFrame()
             frame.setObjectName('UnitDpsWeaponGroup')
-            frame.setStyleSheet("QFrame#UnitDpsWeaponGroup { background-color: #0A0F12; border: 1px solid #2a2a2a; border-radius: 4px; padding: 4px; }")
+            frame.setProperty('orbit', 'panel')
             group_layout = QVBoxLayout(frame)
             group_layout.setContentsMargins(6, 2, 6, 2)
             title = QLabel(f"{w_name} ×{group[0].get('quantity', 1)}" if len(group) == 1 else w_name)
             title.setWordWrap(True)
-            title.setStyleSheet("color: #E8E1D2; font-weight: bold;")
+            title.setProperty('orbit', 'key')
             group_layout.addWidget(self._record_name_widget(title, 'weapon', w_rec))
             for pair in group:
                 burst, sustained = self._add_dps_source_row(group_layout, pair, show_quantity=len(group) > 1)
@@ -51,8 +63,13 @@ class UnitSections:
             note = QLabel(tr("没有可计入 DPS 的武器与弹药。"))
             note.setWordWrap(True)
             self.dps_breakdown_layout.addWidget(note)
-        self.dps_label.setText(tr("当前目标 DPS：爆发 {burst:.1f} · 持续 {sustained:.1f}").format(
-            burst=total_burst, sustained=total_sustained))
+        self.dps_label.setText(self._dps_text(total_burst, total_sustained))
+        self.dps_label.setToolTip(target_text(self.dm))
+        self._target_context.setText(target_text(self.dm))
+
+    @staticmethod
+    def _dps_text(burst, sustained):
+        return tr("当前目标 DPS：爆发 {burst:.1f} · 持续 {sustained:.1f}").format(burst=burst, sustained=sustained)
 
     def _add_dps_source_row(self, group_layout, pair, *, show_quantity):
         w_rec = pair['weapon']
@@ -75,12 +92,12 @@ class UnitSections:
         layout.setVerticalSpacing(2)
         layout.setColumnStretch(0, 1)
         lbl_source = QLabel(f'[{source}]' + (f' ×{qty}' if show_quantity else ''))
-        lbl_source.setStyleSheet('color: #b8c4cc;')
+        lbl_source.setProperty('orbit', 'meta')
         lbl_ammo = self._create_ammo_link(ammo_rec, prefix=tr('弹药: ')) if ammo_rec else QLabel(tr('无弹药'))
         lbl_dps = QLabel(f"{tr('爆发 ')}{b_dps:.1f}{tr(' / 持续 ')}{s_dps:.1f}")
-        lbl_dps.setStyleSheet('color: #ffaa00; font-weight: bold;')
+        lbl_dps.setProperty('orbit', 'key')
         lbl_damage = QLabel(f"{tr('伤害取值')}: {damage_source}")
-        lbl_damage.setStyleSheet('color: #b8c4cc;')
+        lbl_damage.setProperty('orbit', 'meta')
         for label in (lbl_source, lbl_dps, lbl_damage):
             label.setWordWrap(True)
         layout.addWidget(lbl_ammo, 0, 0)
@@ -91,7 +108,7 @@ class UnitSections:
             lbl_steps = QLabel(steps)
             lbl_steps.setWordWrap(True)
             lbl_steps.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            lbl_steps.setStyleSheet('color: #b8c4cc;')
+            lbl_steps.setProperty('orbit', 'meta')
             layout.addWidget(lbl_steps, 2, 0, 1, 2)
         group_layout.addLayout(layout)
         return b_dps, s_dps
@@ -99,9 +116,11 @@ class UnitSections:
     def _create_ammo_link(self, ammo_rec, prefix=""):
         """创建单位详情中统一样式的弹药跳转链接。"""
         ammo_id = ammo_rec.get("Id")
-        ammo_name = ammo_rec.get("Name") or f"ID:{ammo_id}"
-        link = ClickableLabel(f"{prefix}{ammo_name}", color="#ffaa00")
-        link.setToolTip(f"{tr('点击查看弹药详情 (ID:')}{ammo_id})")
+        link = ClickableLabel(f"{prefix}{name_of(ammo_rec)}")
+        link.setStyleSheet('')
+        link.setTextFormat(Qt.PlainText)
+        link.setProperty('orbit', 'recordLink')
+        link.setToolTip(self._relation_summary(ammo_rec))
         link.clicked.connect(
             lambda ammo_id=ammo_id: self.request_navigate.emit("Ammunitions", ammo_id)
         )
@@ -116,6 +135,28 @@ class UnitSections:
 
         arm_rec = self.dm.get_unit_armor(self.current_unit_id, self.current_selected_options)
         if arm_rec:
+            effective = self.dm.get_effective_unit(self.current_unit_id, self.current_selected_options)
+            if effective.get('Type') == 4 and any(v for k, v in arm_rec.items()
+                                                   if k.startswith(('KinArmor', 'HeatArmor'))):
+                default = self.dm.get_unit_armor(self.current_unit_id, self.dm.get_default_unit_options(self.current_unit_id))
+                switch = QComboBox()
+                switch.setAccessibleName(local('防护类型', 'Armor type'))
+                switch.addItems([local('KE · 抗穿', 'KE · Kinetic'), local('HEAT · 抗破', 'HEAT · Chemical')])
+                switch.setCurrentIndex(getattr(self, '_armor_mode', 0))
+                diagram = ArmorDiagram()
+
+                def show_material(index):
+                    self._armor_mode = index
+                    diagram.show_armor(arm_rec, default or {}, index == 1)
+
+                switch.currentIndexChanged.connect(show_material)
+                show_material(switch.currentIndex())
+                self.armor_layout.addWidget(switch)
+                self.armor_layout.addWidget(diagram)
+                note = QLabel(local('车头朝上 · 括号内为相对默认配装的变化', 'Front up · change from defaults in parentheses'))
+                note.setProperty('orbit', 'meta')
+                note.setWordWrap(True)
+                self.armor_layout.addWidget(note)
             arm_name = arm_rec.get("Name", tr("默认装甲预设"))
             preset = QLabel(f"{tr('装甲配置: ')}{arm_name}")
             preset.setWordWrap(True)
@@ -136,7 +177,7 @@ class UnitSections:
             self.armor_layout.addWidget(table)
         else:
             no_arm = QLabel(tr("未找到关联装甲预设"))
-            no_arm.setStyleSheet("color: #777777; font-style: italic; padding: 4px;")
+            no_arm.setProperty('orbit', 'meta')
             self.armor_layout.addWidget(no_arm)
 
         # 重新添加可选配置中的装甲预设卡片（不随选择变化）
@@ -218,7 +259,7 @@ class UnitSections:
                     self.mobility_layout.addWidget(table)
         else:
             no_mob = QLabel(tr("未找到关联机动预设"))
-            no_mob.setStyleSheet("color: #777777; font-style: italic; padding: 4px;")
+            no_mob.setProperty('orbit', 'meta')
             self.mobility_layout.addWidget(no_mob)
 
         # 重新添加可选配置中的机动预设卡片
@@ -254,7 +295,7 @@ class UnitSections:
                     self.sensor_layout.addWidget(group)
         else:
             no_sen = QLabel(tr("未找到关联传感器预设"))
-            no_sen.setStyleSheet("color: #777777; font-style: italic; padding: 4px;")
+            no_sen.setProperty('orbit', 'meta')
             self.sensor_layout.addWidget(no_sen)
         # 添加可选配置中的传感器预设（可折叠）
         self._append_option_sensor_cards(self.current_unit_id, self.sensor_layout)
@@ -279,17 +320,12 @@ class UnitSections:
 
             ab_name = ab_rec.get("Name") or f"{tr('能力 ')}{ability_id}"
             ab_card = QFrame()
-            ab_card.setStyleSheet(
-                "QFrame { background-color: #0A0F12; border: 1px solid #333333;"
-                " border-radius: 6px; padding: 8px; }"
-            )
+            ab_card.setProperty('orbit', 'panel')
             ab_layout = QVBoxLayout(ab_card)
             ab_layout.setSpacing(6)
 
             ab_header_lbl = QLabel(f"{ab_name} (ID:{ability_id})")
-            ab_header_lbl.setStyleSheet(
-                "color: #ffffff; font-weight: bold; font-size: 12px;"
-            )
+            ab_header_lbl.setProperty('orbit', 'key')
             ab_layout.addWidget(ab_header_lbl)
 
             table, _ = self._parameter_table([

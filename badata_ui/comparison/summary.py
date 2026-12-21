@@ -10,6 +10,7 @@ from badata.i18n.i18n import get_language, tr
 from badata_ui.catalog.detail import BaseDetailView
 from badata_ui.chart_toolbar import ChartToolFlow
 from badata_ui.compare_matrix import FrozenCompareTable
+from badata_ui.common.static_copy import caption
 from badata_ui.comparison.artwork import _COMPARE_THUMBNAIL_SIZE
 from badata_ui.comparison.tables import CompareCellDelegate, CompareTableHeader
 from badata_ui.record_artwork import ArtworkIcons
@@ -37,6 +38,12 @@ class ComparisonSummary:
         except (TypeError, ValueError):
             return None
         return number if math.isfinite(number) else None
+
+    @staticmethod
+    def _pin_reading(table, row, base_column):
+        label = table.item(row, 0)
+        value = table.item(row, base_column + 1).data(Qt.UserRole + 1) if base_column is not None else None
+        label.setData(Qt.UserRole + 4, f"{tr('基准')} · {value}" if value is not None else None)
 
     @staticmethod
     def _set_matrix_delta(cell, baseline):
@@ -133,6 +140,7 @@ class ComparisonSummary:
                     cell_font.setBold(True)
                     cell.setFont(cell_font)
                 table.setItem(row, column, cell)
+            self._pin_reading(table, row, base_column)
         table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         table.enable_frozen_column()
         return table
@@ -245,6 +253,13 @@ class ComparisonSummary:
             table.setProperty('copyReading', copy_reading)
             table.currentCellChanged.connect(lambda _r, _c, _pr, _pc, table=table: self._update_copy_reading(table))
             summary_flow.addWidget(copy_reading)
+            for label, descending in ((('按选中行 ↑', 'Row ↑'), False), (('按选中行 ↓', 'Row ↓'), True),
+                                      (('原顺序', 'Original order'), None)):
+                sort = QPushButton(caption(label), autoDefault=False)
+                sort.setToolTip(caption(('按选中参数排列各页对比列，缺失值排在末尾。更改配装后恢复原顺序。',
+                                         'Sort all matrices by this field. Missing values go last. Editing a loadout resets the order.')))
+                sort.clicked.connect(lambda checked=False, t=table, desc=descending: self._order_columns(t, desc))
+                summary_flow.addWidget(sort)
             page_layout.addWidget(summary)
             if self.data_key == "Units" and section_key == tr("传感器"):
                 self.condition_selector = self._create_condition_selector(("radar_on",))

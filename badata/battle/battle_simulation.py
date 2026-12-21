@@ -7,7 +7,8 @@ from math import ceil, hypot, isfinite, sqrt
 from random import Random
 from typing import NamedTuple
 
-from badata.battle.armor_mechanics import ARMOR_KINETIC, armor_targeted
+from badata.battle.armor_mechanics import ARMOR_HEAT, ARMOR_KINETIC, armor_targeted, heat_damage_multiplier
+from badata.core.freedom_arrow import FA_0914_BUILD
 from badata.battle.battle_components import apply_critical_hit, combat_modifiers
 from badata.battle.battle_fa_contact import ContactSide, approach_to_contact, cap_spotting_distance
 from badata.battle.battle_fa_air import (BALLISTIC_TARGET, CRUISE_TARGET, PROJECTILE_TARGET, SEAD_TARGET,
@@ -109,6 +110,7 @@ class BattleEvent:
     victim: int | None = None
     component: int | None = None
     severity: int = 0
+    blended_armor: bool = False
 
 
 @dataclass(frozen=True)
@@ -156,6 +158,8 @@ class BattleStep:
     building_health: tuple[float, float] = (0.0, 0.0)
     hp_loss: tuple[float, float] | None = None  # Measured frame loss, indexed by victim.
     hp_loss_sources: tuple[BattleHpLoss, ...] = ()
+    reloading: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+    stun_seconds: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +179,7 @@ class BattleResult:
     components: tuple[tuple[int, ...], tuple[int, ...]] = ((0, 0, 0, 0), (0, 0, 0, 0))
     approach_time: float = 0.0
     contact_distance: float | None = None
+    defeat_times: tuple[float | None, float | None] = (None, None)
 
 
 def _name(record):
@@ -261,8 +266,8 @@ def configured_battle_unit(dm, unit, options, facing='Front', cover=None, *, for
     infantry_fields = dm.unit_common_configs.get('InfantryConfig', {}).get('fields', {})
     base_size = infantry_fields.get('BaseSquadSize', 1.0)
     length, width, height = (effective.get(key) or 0.0 for key in ('Length', 'Width', 'Height'))
-    sensor = dm.get_unit_sensor(unit, options) if rules.overpressure_blend and hasattr(dm, 'get_unit_sensor') else {}
-    abilities = dm.get_unit_abilities(effective, effective['__options']) if rules.overpressure_blend else ()
+    sensor = dm.get_unit_sensor(unit, options) if rules.is_freedom_arrow and hasattr(dm, 'get_unit_sensor') else {}
+    abilities = dm.get_unit_abilities(effective, effective['__options']) if rules.is_freedom_arrow else ()
     decoy = next((a for a in abilities if a.get('IsDecoy') and (a.get('DecoyQuantity') or 0) > 0), {})
     ecm = min((a.get('ECMAccuracyMultiplier') for a in abilities
                if (a.get('ECMAccuracyMultiplier') or 0) > 0), default=1.0)
@@ -413,6 +418,13 @@ def _range_exclusion(ammo, stock, minimum, maximum, distance=None):
     return _distance_exclusion(minimum, maximum, distance)
 
 
+def battle_loadout_range(unit, opponent):
+    """Largest listed range for the target's altitude, before accuracy and armor checks."""
+    return max((maximum for mount in unit.mounts for ammo, stock in mount.ammunition
+                for minimum, maximum in (_ammo_range(ammo, opponent, unit.rules),)
+                if _range_exclusion(ammo, stock, minimum, maximum) is None), default=None)
+
+
 def _distance_exclusion(minimum, maximum, distance):
     if distance is not None and not minimum <= distance <= maximum:
         if distance < minimum:
@@ -437,13 +449,29 @@ def _zero_score_reason(area_eligible, hits, structure_damage):
 
 
 def _freedom_hit(ammo, victim, settings, distance, max_range, *, top_weight=None):
-    """Approximate the 0.9.12 overpressure hook with the scenario's fixed hit face.
-
-    The installed log specifies KE + .25 HEAT and a distance-weighted armor
-    blend. This duel has no per-projectile native armor-facing classification.
-    """
+    """Use the scenario's selected face in place of the game's dynamic hit direction."""
     face = victim.armor
+    if victim.rules.fa_build == FA_0914_BUILD:
+        # Build 532: OpBasis and OverpressureBlendAfter rescale positive damage
+        # by OpShare(new armor) / OpShare(original HEAT armor). The latter uses
+        # top HEAT for a forced-top hit, even when the blend includes the side.
+        original = victim.top_armor if top_weight is not None and victim.top_armor is not None else face
+        hit = dps_damage(ammo, original, settings, distance=distance, max_range=max_range)
+        if hit.effective <= 0 or (top_weight is not None and victim.top_armor is None):
+            return hit
+        armor = face.kinetic + 0.10 * face.chemical
+        if top_weight is not None:
+            top = victim.top_armor
+            armor += (top.kinetic + 0.10 * top.chemical - armor) * top_weight
+        penetration = ammo['PenetrationAtGroundRange']
+        share = heat_damage_multiplier(penetration, original.chemical)
+        if not share:
+            return hit
+        ratio = heat_damage_multiplier(penetration, armor) / share
+        return replace(hit, effective=hit.effective * ratio,
+                       armor=hit.armor * ratio if hit.armor is not None else None)
 
+    # 0.9.12 uses a different armor basis and evaluates the native damage curve.
     def basis(armor):
         if armor.armor is not None and armor.armor > 0 and not (armor.kinetic or armor.chemical):
             return armor.armor
@@ -457,8 +485,14 @@ def _freedom_hit(ammo, victim, settings, distance, max_range, *, top_weight=None
 
 
 def _freedom_overpressure(ammo, victim):
-    return (victim.rules.overpressure_blend and victim.armor.kind == 'vehicle'
-            and (ammo.get('OverpressureRadius') or 0) > 0)
+    if (not victim.rules.overpressure_blend or victim.armor.kind != 'vehicle'
+            or (ammo.get('OverpressureRadius') or 0) <= 0 or ammo.get('TopArmorAttack')):
+        return False
+    if victim.rules.fa_build == FA_0914_BUILD:
+        return (armor_targeted(ammo) == ARMOR_HEAT and (ammo.get('PenetrationAtGroundRange') or 0) > 0
+                and (ammo.get('Damage') or 0) > 0 and (ammo.get('HealthAOERadius') or 0) > 0
+                and not ammo.get('NoDamageFalloff') and not ammo.get('IsTopArmorArmorAttack'))
+    return victim.rules.fa_build is None
 
 
 def _evaluate_round(unit, opponent, side, weapon, ammo, key, distance, max_range, settings, morale, explain):
@@ -467,7 +501,7 @@ def _evaluate_round(unit, opponent, side, weapon, ammo, key, distance, max_range
     direct_hit = dps_damage(ammo, opponent.armor, settings, distance=distance, max_range=max_range)
     top_hit = (dps_damage(ammo, opponent.top_armor, settings, distance=distance, max_range=max_range)
                if opponent.top_armor is not None else direct_hit)
-    if _freedom_overpressure(ammo, opponent) and not ammo.get('TopArmorAttack'):
+    if _freedom_overpressure(ammo, opponent):
         direct_hit = _freedom_hit(ammo, opponent, settings, distance, max_range)
         top_hit = _freedom_hit(ammo, opponent, settings, distance, max_range, top_weight=1.0)
     damage, top_direct = direct_hit.effective, top_hit.effective
@@ -482,7 +516,7 @@ def _evaluate_round(unit, opponent, side, weapon, ammo, key, distance, max_range
             blast_hit = dps_damage(blast, obj.armor, settings, distance=distance, max_range=max_range)
             top_blast_hit = (dps_damage(blast, obj.top_armor, settings, distance=distance, max_range=max_range)
                              if obj.top_armor is not None else blast_hit)
-            if _freedom_overpressure(ammo, obj) and not ammo.get('TopArmorAttack'):
+            if _freedom_overpressure(ammo, obj):
                 blast_hit = _freedom_hit(blast, obj, settings, distance, max_range)
                 top_blast_hit = _freedom_hit(blast, obj, settings, distance, max_range, top_weight=1.0)
             area[victim], top_area[victim] = blast_hit.effective, top_blast_hit.effective
@@ -803,6 +837,10 @@ def _cqc_stock(units):
     return tuple(sum(stock for _, _, stock in cqc_mounts(unit)) for unit in units)
 
 
+def _needs_contact(units):
+    return any((u.require_contact or u.approach_speed) and u.rules.is_freedom_arrow for u in units)
+
+
 class _PreparedStreamEligibility:
     def __init__(self, units, settings, morale, elevations):
         bases = _hull_bases(units, elevations)
@@ -811,7 +849,7 @@ class _PreparedStreamEligibility:
         self._cqc_rounds = (_cqc_stock(units) if cqc_settings(settings) and is_cqc_scenario(units, 0) else None)
         self._sides = (_EligibilitySide(*units, 0, settings, morale),
                        _EligibilitySide(*reversed(units), 1, settings, morale))
-        self._contact = any(u.rules.overpressure_blend and (u.require_contact or u.approach_speed) for u in units)
+        self._contact = _needs_contact(units)
         self._scene = (units, settings, morale, elevations)
 
     def _resolve_contact(self, horizontal):
@@ -858,7 +896,7 @@ def probe_stream_eligibility(left, right, distance, settings=None, *, morale=Tru
     """Test initial ammo eligibility without constructing timers, paths or random state."""
     if is_cqc_scenario((left, right), distance) and cqc_settings(settings):
         return StreamEligibility(0, _cqc_stock((left, right)), ())
-    if any(u.rules.overpressure_blend and (u.require_contact or u.approach_speed) for u in (left, right)):
+    if _needs_contact((left, right)):
         return prepare_stream_eligibility(left, right, settings, morale=morale, elevations=elevations).probe(distance)
     distance = engagement_distance(left, right, distance, elevations=elevations)
     excluded = []
@@ -940,7 +978,7 @@ def simulate_battle(left, right, distance, duration, settings=None, *, seed=0, m
         return simulate_cqc((left, right), duration, settings, profile, seed, morale, record_timeline, diagnostics)
     staging = 0.0
     contact_distance = None
-    if any(u.rules.overpressure_blend and (u.require_contact or u.approach_speed) for u in (left, right)):
+    if _needs_contact((left, right)):
         contact, sides = _contact_scene((left, right), distance, duration, settings, morale, elevations)
         distance, staging = contact.distance, contact.elapsed
         contact_distance = distance if contact.reachable else None
@@ -1250,6 +1288,20 @@ def simulate_battle(left, right, distance, duration, settings=None, *, seed=0, m
     if any(squad_streams):
         schedule(0, prepare, None)
 
+    def reloading_weapons(side, now):
+        # Fixed mounts advance lazily. Project elapsed work without mutating the live clocks.
+        names = []
+        for stream in fire_streams[side]:
+            if (not stream.reload_required or not health[side] or not stream.carrier_count(alive[side])
+                    or not any(pools[side][r.key] for r in stream.rounds)):
+                continue
+            remaining = stream.reload_left
+            if not stream.owners and not stream.reload_paused():
+                remaining -= (now - stream.clock) / modifiers_for(side).reload
+            if remaining > 0:
+                names.append(stream.weapon)
+        return tuple(names)
+
     def retime(side, now, previous, current, casualties=()):
         for stream in fire_streams[side]:
             if not stream.owners and stream.ready is None and not stream.waiting_for_guidance:
@@ -1336,6 +1388,7 @@ def simulate_battle(left, right, distance, duration, settings=None, *, seed=0, m
     reason = 'exhausted' if queue else 'no_fire'
     end = 0
     defeated = False
+    defeat_times = [None, None]
     while (now := _next_frame_time(queue, launch, current_launch, morale_state)) is not None:
         if now > limit:
             if not defeated:
@@ -1540,12 +1593,29 @@ def simulate_battle(left, right, distance, duration, settings=None, *, seed=0, m
                 top = bool(ammo.get('TopArmorAttack') or pressured)
                 damage = (selected.top_direct if top else selected.damage) if hit else (
                     (selected.top_area if top else selected.area)[victim] * health_factor)
-                if pressured and not ammo.get('TopArmorAttack') and _freedom_overpressure(ammo, obj):
-                    ratio = min(1.0, max(0.0, d / overpressure))
-                    weight = 0.1 + 0.9 * (1.0 - ratio) ** 2
+                blended_armor = False
+                if (pressured and _freedom_overpressure(ammo, obj)
+                        and (hit or health_factor > 0 and (selected.direct_target or (ammo.get('TargetType') or 0) & 1))):
                     round_ammo = ammo if hit else dict(ammo, TargetType=None)
                     maximum = _ammo_range(ammo, units[target], units[side].rules)[1]
-                    if hit or health_factor > 0 and (selected.direct_target or (ammo.get('TargetType') or 0) & 1):
+                    if obj.rules.fa_build == FA_0914_BUILD:
+                        # The managed hook reconstructs distance from damage before
+                        # armor and cover. A full-strength hit keeps the top basis.
+                        original = dps_damage(round_ammo, obj.top_armor or obj.armor, settings,
+                                              distance=range_distance, max_range=maximum)
+                        incoming = original.base * (1 if original.falloff is None else original.falloff) * health_factor
+                        radius = ammo['HealthAOERadius']
+                        pressure_distance = max(0.0, 1.0 - min(1.0, incoming / ammo['Damage'])) * radius
+                        if pressure_distance >= overpressure:
+                            damage = original.effective * health_factor
+                        elif pressure_distance > .001 and original.effective > 0 and obj.top_armor is not None:
+                            blended_armor = True
+                    else:
+                        pressure_distance = d
+                        blended_armor = True
+                    if blended_armor:
+                        ratio = min(1.0, max(0.0, pressure_distance / overpressure))
+                        weight = 0.1 + 0.9 * (1.0 - ratio) ** 2
                         damage = _freedom_hit(round_ammo, obj, settings, range_distance, maximum,
                                               top_weight=weight).effective * health_factor
                 protection_factor = 1.0
@@ -1563,6 +1633,7 @@ def simulate_battle(left, right, distance, duration, settings=None, *, seed=0, m
                     continue
                 damage *= protection_factor
                 stun = air_stun[victim]
+                # Splash routing through AirStun.RealHit has not been established.
                 if stun is not None and hit and damage > 0:
                     before = stun.advance(now / 1_000_000)
                     loss = min(damage, max(0, health[victim] - damage_taken[victim]))
@@ -1588,7 +1659,8 @@ def simulate_battle(left, right, distance, duration, settings=None, *, seed=0, m
                             'splash' if damage else 'suppression' if gain else 'miss')
                     log(kind, side, shell.weapon, name, source=side, victim=victim,
                         damage=damage, offset=center_offset, stress_gain=gain,
-                        overpressure=pressured and damage > 0, impact_point=point)
+                        overpressure=pressured and damage > 0, blended_armor=blended_armor and damage > 0,
+                        impact_point=point)
 
         for side, unit in enumerate(units):
             state = morale_state[side]
@@ -1678,10 +1750,19 @@ def simulate_battle(left, right, distance, duration, settings=None, *, seed=0, m
         if had_event:
             end = now
             if events is not None:
-                steps.append(_record_battle_step(now, health, events, alive, morale_state, building_health,
-                                                 frame_hp_loss, impact_contributions, collapse_contributions,
-                                                 record_details))
+                frame = _record_battle_step(now, health, events, alive, morale_state, building_health,
+                                            frame_hp_loss, impact_contributions, collapse_contributions,
+                                            record_details)
+                if record_details:
+                    frame = replace(frame, reloading=tuple(reloading_weapons(side, now) for side in (0, 1)),
+                                    stun_seconds=tuple(max(0.0, stun.until - frame.time) if stun else 0.0
+                                                       for stun in air_stun))
+                steps.append(frame)
         if not all(health):
+            # A previously fired projectile may still land after its launcher's death.
+            for side, hp in enumerate(health):
+                if not hp and defeat_times[side] is None:
+                    defeat_times[side] = now / 1_000_000 + staging
             if not any(health):
                 break
             defeated = True
@@ -1703,4 +1784,4 @@ def simulate_battle(left, right, distance, duration, settings=None, *, seed=0, m
     return BattleResult(reason, winner, end / 1_000_000 + staging, tuple(health), tuple(steps), tuple(eligible), tuple(shots),
                         tuple(map(len, alive)), tuple(state.remaining_charges for state in protection),
                         tuple(state.pressure for state in morale_state), tuple(building_health), report,
-                        tuple(map(tuple, component_levels)), staging, contact_distance)
+                        tuple(map(tuple, component_levels)), staging, contact_distance, tuple(defeat_times))

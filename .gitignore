@@ -1,0 +1,20 @@
+/.venv/
+/.idea/
+/.nuitka-cache/
+/build/
+/backups/
+*.bak
+/__pycache__/
+**/__pycache__/
+*.py[cod]
+/nuitka-crash-report.xml
+/settings.json
+/saved_comparisons.json
+/ammo_blacklist.json
+/unity_resource_data/
+/extracted_unit_data/
+/unit_performance/
+/Screen Recording *.mp4
+/*.xlsx
+/artifacts/
+/local/

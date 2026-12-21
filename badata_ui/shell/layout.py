@@ -1,31 +1,25 @@
-from PySide6.QtWidgets import QHBoxLayout
+from badata_ui.theme import current_appearance
 
 
 class WindowLayout:
-    """shell / layout behavior for MainWindow."""
+    """Preserve the source and search controls at narrow widths and large text sizes."""
 
     def _sync_header(self):
-        header = self.mod_selector.parentWidget().layout()
-        row = header.itemAt(0).layout()
-        actions = (self.dps_target_button,)
-        if not hasattr(self, '_action_row'):
-            self._action_row = QHBoxLayout()
-            self._action_row.setSpacing(6)
-            header.insertLayout(1, self._action_row)
-            self._action_row.addStretch()
-            # Keep the one-row minimum below its wrap threshold during interactive resizing.
+        if not hasattr(self, 'navigation'):
+            return
+        row = self._header_row
+        compact = current_appearance().density == 'compact'
+        row.setSpacing(7 if compact else 10)
+        self.navigation.set_compact(self.width() < 980)
+        self.mod_selector.parentWidget().layout().setContentsMargins(14, 6 if compact else 10, 14, 9 if compact else 12)
+        actions = self.dps_target_button, self.theme_button
+        required = sum(w.sizeHint().width() for w in (
+            self.home_button, self.mod_selector, self.source_light, self.mod_folder_button,
+            self.help_button, self.settings_button, *actions))
+        wrap = self.width() < required + 8 * row.spacing() + 224
+        if wrap != (row.indexOf(actions[0]) < 0):
             for button in actions:
-                button.setMinimumWidth(1)
-        fixed = [row.itemAt(i) for i in range(row.count())
-                 if row.itemAt(i).widget() not in actions and row.itemAt(i).spacerItem() is None]
-        required = sum(item.sizeHint().width() for item in fixed) + sum(b.sizeHint().width() for b in actions)
-        required += (len(fixed) + len(actions) - 1) * row.spacing()
-        required += self.shell.layout().contentsMargins().left() + self.shell.layout().contentsMargins().right()
-        required += header.contentsMargins().left() + header.contentsMargins().right() + 4
-        stacked = self.width() < required
-        if stacked != (row.indexOf(actions[0]) < 0):
-            for button in actions:
-                if stacked:
+                if wrap:
                     row.removeWidget(button)
                     self._action_row.addWidget(button)
                 else:
@@ -34,5 +28,4 @@ class WindowLayout:
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, '_action_row'):
-            self._sync_header()
+        self._sync_header()

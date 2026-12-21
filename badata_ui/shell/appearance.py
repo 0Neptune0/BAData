@@ -1,8 +1,8 @@
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
 from badata.i18n.i18n import tr
 from badata_ui.motion import motion_policy
-from badata_ui.theme import Appearance, current_theme, make_gear_icon, make_help_icon, refresh_window
+from badata_ui.theme import Appearance, refresh_window
 
 
 class WindowAppearance:
@@ -13,6 +13,8 @@ class WindowAppearance:
         self.setUpdatesEnabled(False)
         try:
             self._translate_mod_selector()
+            self._translate_navigation()
+            self.home_page.retranslate_ui()
             self._update_dps_target_button()
             self._sync_header()
             self._update_data_source_status()
@@ -37,12 +39,22 @@ class WindowAppearance:
             self.setUpdatesEnabled(True)
 
     def _on_theme_changed(self, theme):
-        if theme == current_theme():
-            return
-        self.settings.set("theme", theme)
-        self._refresh_appearance()
-        self.help_button.setIcon(make_help_icon(22))
-        self.settings_button.setIcon(make_gear_icon(22))
+        self._set_display('theme', theme)
+
+    def _on_accent_changed(self, accent):
+        self._set_display('accent', accent)
+
+    def _on_density_changed(self, density):
+        self._set_display('density', density)
+
+    def _set_display(self, key, value):
+        if value != self.settings.get(key):
+            self.settings.set(key, value)
+            self._refresh_appearance()
+
+    def _on_system_theme(self, scheme):
+        if self.settings.get('theme') == 'system':
+            self._refresh_appearance()
 
     def _on_motion_changed(self, mode):
         if mode != self.settings.get("motion"):
@@ -50,16 +62,15 @@ class WindowAppearance:
             motion_policy.set_mode(mode)
 
     def _on_font_scale_changed(self, scale):
-        if scale == self.settings.get("font_scale"):
-            return
-        self.settings.set("font_scale", scale)
-        self._refresh_appearance()
+        self._set_display('font_scale', scale)
 
     def _refresh_appearance(self):
-        refresh_window(self, Appearance(self.settings.get('theme', 'dark'), self.settings.get('font_scale'),
-                                        self._background_pixmap is not None))
-        if hasattr(self, '_action_row'):
-            self._sync_header()
+        if not hasattr(self, '_scheme_connection'):
+            self._scheme_connection = QGuiApplication.styleHints().colorSchemeChanged.connect(self._on_system_theme)
+        state = Appearance.from_settings(self.settings, self._background_pixmap is not None)
+        refresh_window(self, state)
+        self.settings_page.sync_preferences()
+        self._sync_appearance()
         self.update()
 
     def _on_background_view_changed(self):

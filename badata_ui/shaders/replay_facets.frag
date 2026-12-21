@@ -1,6 +1,11 @@
 void MAIN()
 {
     BASE_COLOR = sensorColor;
+    if (elevationTint) {
+        float h = clamp((VAR_WORLD_POSITION.y - elevationRange.x) / elevationRange.y, 0.0, 1.0);
+        BASE_COLOR.rgb = mix(vec3(0.05, 0.17, 0.25), vec3(0.19, 0.46, 0.30), min(1.0, h * 2.0));
+        BASE_COLOR.rgb = mix(BASE_COLOR.rgb, vec3(0.95, 0.72, 0.32), max(0.0, h * 2.0 - 1.0));
+    }
     if (useForestMask) {
         // Qt ground is centered at (4500,4500) with Unity world Z reflected.
         // Footprint is half-open: each texel spans one native 3 m square.

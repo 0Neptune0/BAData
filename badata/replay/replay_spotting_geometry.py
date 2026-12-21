@@ -428,8 +428,12 @@ def _load_buildings(root, placements, bindings, cancelled):
 
     names = {name.casefold() for _, name, _ in placements}
     pinned = {pid: (key.casefold(), prefab) for key, (pid, prefab) in (bindings or {}).items()}
-    path = root/'PC'/'mapresources_assets_all_19b860e9a522465bce083978b7044755.bundle'
-    bundle = Bundle(path)
+    # The filename carries a build-specific hash. Require the same unique
+    # resource bundle as the 3D viewer, then verify the archive and prefabs.
+    paths = tuple((root / 'PC').glob('mapresources_assets_all_*.bundle'))
+    if len(paths) != 1:
+        raise ValueError('Missing or ambiguous stock building bundle')
+    bundle = Bundle(paths[0])
     with bundle.file:
         node = next(n for n in bundle.nodes if n['name'] == 'CAB-122b74272950f7c9bec4626f18b64fdd')
         objects = SerializedFile(EndianBinaryReader(NodeStream(bundle,node)),Environment(),node['name']).objects

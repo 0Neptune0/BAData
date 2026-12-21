@@ -9,10 +9,21 @@ from badata.core.storage_paths import write_json_atomic
 FONT_SCALE_OPTIONS = (90, 100, 110, 120, 130, 150)
 DEFAULT_FONT_SCALE = 100
 MOTION_OPTIONS = ('system', 'reduced', 'off')
+THEME_OPTIONS = ('system', 'light', 'dark')
+ACCENT_OPTIONS = ('orange', 'blue', 'amber')
+DENSITY_OPTIONS = ('standard', 'compact')
+CATALOG_VIEWS = ('cards', 'compact', 'table')
+ORDNANCE_VIEWS = ('cards', 'compact', 'list')
 
 DEFAULT_SETTINGS = {
     "language": "zh",
-    "theme": "dark",
+    "theme": "system",
+    "accent": "orange",
+    "density": "standard",
+    "catalog_view": "cards",
+    "weapon_catalog_view": "cards",
+    "ammo_catalog_view": "cards",
+    "catalog_card_fields": {},
     "font_scale": DEFAULT_FONT_SCALE,
     "motion": "system",
     "background": "",
@@ -25,6 +36,9 @@ DEFAULT_SETTINGS = {
     "unity_resource_path": "",        # Unity 资源包 / 游戏数据目录
     "deck_editor_layout": None,
     "catalog_widths": {},
+    "catalog_search": {},
+    "unit_filters": {},
+    "recent_replays": [],
     # 是否已查看过首次运行引导（帮助页）。
     "help_seen": False,
     # 是否已观看首次运行分步高亮引导。
@@ -52,8 +66,12 @@ class AppSettings:
                 scale = self.data["font_scale"]
                 if type(scale) is not int or scale not in FONT_SCALE_OPTIONS:
                     self.data["font_scale"] = DEFAULT_FONT_SCALE
-                if self.data["motion"] not in MOTION_OPTIONS:
-                    self.data["motion"] = "system"
+                for key, choices in (('motion', MOTION_OPTIONS), ('theme', THEME_OPTIONS),
+                                     ('accent', ACCENT_OPTIONS), ('density', DENSITY_OPTIONS),
+                                     ('catalog_view', CATALOG_VIEWS), ('weapon_catalog_view', ORDNANCE_VIEWS),
+                                     ('ammo_catalog_view', ORDNANCE_VIEWS)):
+                    if self.data[key] not in choices:
+                        self.data[key] = DEFAULT_SETTINGS[key]
         except (OSError, ValueError):
             pass
 

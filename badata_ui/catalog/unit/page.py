@@ -1,10 +1,10 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QBoxLayout, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy,
+    QPushButton, QVBoxLayout, QWidget,
 )
 from badata.data.data_manager import DataManager
-from badata.i18n.i18n import tr
+from badata.i18n.i18n import get_language, tr
 from badata_ui.catalog.detail import BaseDetailView
 from badata_ui.catalog.presentation import get_unit_type_name
 from badata_ui.catalog.unit.cards import UnitCards
@@ -12,12 +12,29 @@ from badata_ui.catalog.unit.charts import UnitCharts
 from badata_ui.catalog.unit.configuration import UnitConfiguration
 from badata_ui.catalog.unit.members import UnitMembers
 from badata_ui.catalog.unit.options import UnitOptions
+from badata_ui.catalog.unit.profiles import LoadoutChanges, PeerBars, UnitProfiles, local
 from badata_ui.catalog.unit.sections import UnitSections
+from badata_ui.catalog.unit.summary import ModelComparison, UnitSummary
+from badata_ui.catalog.instruments import PlateArtwork
 from badata_ui.chart_toolbar import ChartToolFlow
-from badata_ui.common.widgets import CollapsibleSectionWidget
+from badata_ui.catalog.cards import OrbitSection as CollapsibleSectionWidget
 from badata_ui.layout_motion import DossierTabs
 from badata_ui.motion import FadeIn
 from badata_ui.record_artwork import RecordArtwork
+
+
+class _LoadoutPanels(QWidget):
+    def __init__(self, left, right):
+        super().__init__()
+        self.panels = QBoxLayout(QBoxLayout.TopToBottom, self)
+        self.panels.setContentsMargins(0, 0, 0, 0)
+        for panel in (left, right):
+            self.panels.addWidget(panel, 1, Qt.AlignTop)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        wide = self.width() >= max(830, self.fontMetrics().height() * 47)
+        self.panels.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
 
 
 class UnitDetailView(
@@ -31,13 +48,18 @@ class UnitDetailView(
     """单位详情视图，包含核心属性、武器炮塔、装甲、机动、传感器、配置选项等"""
 
     config_changed = Signal()
+    dossier_page_changed = Signal(int)
+    compare_loadout = Signal()
+    battle_loadout = Signal()
 
-    def __init__(self, dm: DataManager, parent=None):
+    def __init__(self, dm: DataManager, parent=None, *, profiles=None):
         super().__init__(dm, parent)
         self._initializing = False
+        self._temporary_loadout = False
         self.current_unit_id = None
         self.current_effective_unit_id = None
         self.current_selected_options = []
+        self.profiles = profiles if profiles is not None else UnitProfiles(dm)
 
     @staticmethod
     def _insert_name_artwork(layout, index, kind, record):
@@ -63,26 +85,30 @@ class UnitDetailView(
         self.main_layout.setSpacing(7)
         header = QFrame()
         header.setObjectName("UnitDossierHeader")
-        header.setStyleSheet("QFrame#UnitDossierHeader { border-bottom: 1px solid #46545B; }")
+        header.setProperty('orbit', 'hero')
         header_row = QHBoxLayout(header)
         header_row.setContentsMargins(8, 4, 8, 8)
-        self._dossier_artwork = RecordArtwork()
-        header_row.addWidget(self._dossier_artwork)
+        self._dossier_artwork = PlateArtwork()
+        header_row.addWidget(self._dossier_artwork, 2)
         header_layout = QVBoxLayout()
         header_layout.setSpacing(3)
-        header_row.addLayout(header_layout, 1)
+        header_row.addLayout(header_layout, 3)
         self._dossier_name = QLabel()
         self._dossier_name.setTextFormat(Qt.PlainText)
         self._dossier_name.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self._dossier_name.setWordWrap(True)
-        self._dossier_name.setStyleSheet("color: #E8E1D2; font-size: 22px; font-weight: bold; background: transparent;")
+        self._dossier_name.setProperty('orbit', 'heroTitle')
         self._dossier_meta = QLabel()
         self._dossier_meta.setTextFormat(Qt.PlainText)
         self._dossier_meta.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self._dossier_meta.setWordWrap(True)
-        self._dossier_meta.setStyleSheet("color: #b8c4cc; font-size: 12px; background: transparent;")
+        self._dossier_meta.setProperty('orbit', 'heroMeta')
         header_layout.addWidget(self._dossier_name)
         header_layout.addWidget(self._dossier_meta)
+        if isinstance(self.dm, DataManager) and hasattr(self.dm, '_table_resource_dir'):
+            history = QPushButton(local('版本历史', 'History'))
+            history.clicked.connect(self._show_version_history)
+            header_layout.addWidget(history, 0, Qt.AlignLeft)
         self.main_layout.addWidget(header)
 
         self.dossier_tabs = DossierTabs()
@@ -103,19 +129,24 @@ class UnitDetailView(
             layout.setContentsMargins(4, 7, 8, 6)
             layout.setSpacing(9)
             scroll.setWidget(page)
-            self.dossier_tabs.addTab(scroll, tr(title))
+            self.dossier_tabs.addTab(scroll, local('单位配装', 'Loadout') if key == 'armament' else tr(title))
             self._dossier_pages[key] = layout
+        self.dossier_tabs.currentChanged.connect(self.dossier_page_changed.emit)
+
+    def _show_version_history(self):
+        from badata_ui.shell.version_history import show_history
+        show_history(self, self.dm, unit_id=self.current_unit_id)
 
     def _add_dossier_section(self, page, title, content, *, first=False):
-        section = QWidget()
+        section = QFrame()
+        section.setProperty('orbit', 'panel')
         layout = QVBoxLayout(section)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(4)
         heading = QLabel(title)
         heading.setObjectName("DossierSectionTitle")
         heading.setWordWrap(True)
-        heading.setStyleSheet("color: #E8E1D2; font-size: 14px; font-weight: bold;"
-                              " border-bottom: 1px solid #46545B; padding: 4px 5px;")
+        heading.setProperty('orbit', 'heading')
         layout.addWidget(heading)
         layout.addWidget(content)
         layout = self._dossier_pages[page]
@@ -138,7 +169,7 @@ class UnitDetailView(
         for key, title, value in rows:
             label = QLabel(title)
             label.setWordWrap(True)
-            label.setStyleSheet("color: #b8c4cc; font-size: 12px; background: transparent;")
+            label.setProperty('orbit', 'meta')
             box = QWidget()
             layout = QHBoxLayout(box)
             layout.setContentsMargins(0, 0, 0, 0)
@@ -151,7 +182,7 @@ class UnitDetailView(
             text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             if type(value) in (int, float):
                 text.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            text.setStyleSheet("background: transparent; border: none; padding: 1px 4px; color: #E8E1D2;")
+            text.setStyleSheet("background: transparent; border: none; padding: 1px 4px;")
             layout.addWidget(text)
             grid.addRow(label, box)
             box.setObjectName(f"DossierField_{key}")
@@ -160,18 +191,30 @@ class UnitDetailView(
 
     def _update_dossier_header(self, unit, cost):
         self._displayed_config_cost = cost
-        self._dossier_artwork.set_record('unit', unit)
+        key = (unit.get('Id'), unit.get('ThumbnailFileName'), unit.get('PortraitFileName'))
+        if getattr(self._dossier_artwork, 'current_key', None) != key:
+            self._dossier_artwork.current_key = key
+            self._dossier_artwork.set_record('unit', unit)
         self._dossier_name.setText(unit.get("HUDName") or unit.get("Name") or f"ID:{unit.get('Id')}")
         country = self.dm.get_name("Countries", unit.get("CountryId")) if unit.get("CountryId") else ""
+        specs = (self.dm.get_name('Specializations', sid) for sid in sorted(self.profiles.specs[self.current_unit_id]))
+        identity = f"01 / UNIT DOSSIER · {self.current_unit_id}"
+        if unit.get('Id') != self.current_unit_id:
+            identity += f" → {unit.get('Id')}"
         self._dossier_meta.setText("  ·  ".join(x for x in (
-            country, get_unit_type_name(unit), f"{tr('费用')} {cost}", f"ID {self.current_unit_id}"
+            identity, country, get_unit_type_name(unit),
+            ' / '.join(filter(None, specs)), f"{tr('费用')} {cost}"
         ) if x))
 
-    def render_unit(self, unit):
+    def render_unit(self, unit, *, loadouts=None):
+        self.refresh_analysis = None
         self._initializing = True
         self.clear()
         self._build_dossier()
         self.unit_dps_chart_widget = None
+        self.anti_tank_armor_chart = None
+        self.ammo_perf_chart_layout = None
+        self._armament_loaded = False
 
         u_id = unit.get("Id")
         self.current_unit_id = u_id
@@ -220,6 +263,13 @@ class UnitDetailView(
         ] + [("DisplayInArmory", tr("军械库显示"), tr("是") if unit.get("DisplayInArmory", True) else tr("否"))])
         self._core_value_fields.update(fields)
         self._add_dossier_section("technical", tr("技术字段"), technical)
+        other, fields = self._parameter_table([
+            (key, self._translate_key(key), value) for key, value in unit.items()
+            if key not in self._core_value_fields and not key.startswith('__')
+        ])
+        if fields:
+            self._core_value_fields.update(fields)
+            self._add_dossier_section("technical", local('其他单位参数', 'Other unit fields'), other)
 
         self._common_unit = unit
         self._common_parameters_container = QWidget()
@@ -264,17 +314,43 @@ class UnitDetailView(
 
         self.dps_label = QLabel("")
         self.dps_label.setWordWrap(True)
-        self.dps_label.setStyleSheet("color: #F2A900; font-size: 13px; font-weight: bold; padding: 3px 5px;")
+        self.dps_label.setProperty('orbit', 'key')
         self._dossier_pages["overview"].insertWidget(1, self.dps_label)
+        self._target_context = QLabel()
+        self._target_context.setWordWrap(True)
+        self._target_context.setProperty('orbit', 'meta')
+        self._dossier_pages['overview'].insertWidget(2, self._target_context)
 
         self.dps_breakdown_container = QWidget()
         self.dps_breakdown_layout = QVBoxLayout(self.dps_breakdown_container)
         self.dps_breakdown_layout.setContentsMargins(0, 0, 0, 0)
         dps_section = CollapsibleSectionWidget(tr("DPS 计算明细"), self.dps_breakdown_container)
-        self._dossier_pages["overview"].insertWidget(2, dps_section)
+        dps_section.set_expanded(False)
+        self._dossier_pages["overview"].insertWidget(3, dps_section)
+        self._peer_bars = PeerBars()
+        self._loadout_peers = PeerBars()
+        self._loadout_links = QComboBox()
+        self._loadout_links.setAccessibleName(local('关联武器与弹药', 'Weapons and ammunition'))
+        self._loadout_links.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._loadout_links.setMinimumContentsLength(12)
+        self._weapon_jump, self._ammo_jump = QPushButton(local('查看武器', 'View weapon')), QPushButton(local('适配弹药', 'Compatible ammo'))
+        self._weapon_jump.clicked.connect(lambda: self.request_navigate.emit('Weapons', self._loadout_links.currentData()[0]))
+        self._ammo_jump.clicked.connect(lambda: self.request_navigate.emit('Ammunitions', self._loadout_links.currentData()[1]))
+        self._add_dossier_section("overview", local('同类属性百分位', 'Category percentiles'),
+                                  self._peer_bars)
+        self._summary_panel = UnitSummary(self)
+        self._dossier_pages['overview'].insertWidget(0, self._summary_panel)
+        self._model_comparison = ModelComparison(self)
+        model_scroll = QScrollArea()
+        model_scroll.setWidgetResizable(True)
+        model_scroll.setFrameShape(QFrame.NoFrame)
+        model_scroll.setWidget(self._model_comparison)
+        self.dossier_tabs.addTab(model_scroll, local('型号对比', 'Models'))
 
         modifications = self.dm.get_unit_modifications(u_id)
         self.option_combo_map = {}
+        saved = self.dm.get_unit_option_state(u_id)
+        chosen = None if saved is None else {opt['Id'] for opt in saved}
         self.option_detail_container = QWidget()
         self.option_detail_layout = QVBoxLayout(self.option_detail_container)
         self.option_detail_layout.setContentsMargins(0, 0, 0, 0)
@@ -284,7 +360,7 @@ class UnitDetailView(
 
         if not modifications:
             no_mod = QLabel(tr("未定义改装槽位。"))
-            no_mod.setStyleSheet("color: #777777; font-style: italic; padding: 4px;")
+            no_mod.setProperty('orbit', 'meta')
             option_layout.addWidget(no_mod)
         else:
             for mod in modifications:
@@ -295,9 +371,10 @@ class UnitDetailView(
                 mod_layout = QHBoxLayout()
                 mod_label = QLabel(f"{mod.get('Name', tr('默认改装'))}:")
                 mod_label.setWordWrap(True)
-                mod_label.setStyleSheet("color: #ffffff; font-weight: bold;")
+                mod_label.setProperty('orbit', 'meta')
                 mod_layout.addWidget(mod_label)
                 combo = QComboBox()
+                combo.setAccessibleName(mod.get("Name") or tr("默认改装"))
                 combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
                 combo.setMinimumContentsLength(10)
                 combo.addItem(tr("无 (None)"), None)
@@ -309,6 +386,8 @@ class UnitDetailView(
                     if opt.get("IsDefault", False):
                         default_index = i + 1
                         break
+                if chosen is not None:
+                    default_index = next((i for i, opt in enumerate(options, 1) if opt['Id'] in chosen), 0)
                 combo.setCurrentIndex(default_index)
                 self.option_combo_map[combo] = options
                 combo.currentIndexChanged.connect(self._update_option_details)
@@ -317,7 +396,7 @@ class UnitDetailView(
 
             if not self.option_combo_map:
                 no_mod = QLabel(tr("未找到实例化的配置选项。"))
-                no_mod.setStyleSheet("color: #777777; font-style: italic; padding: 4px;")
+                no_mod.setProperty('orbit', 'meta')
                 option_layout.addWidget(no_mod)
 
         self._config_changes = QLabel()
@@ -332,19 +411,69 @@ class UnitDetailView(
         self._config_links.hide()
         self._config_changes.hide()
         if self.option_combo_map:
+            bar = QHBoxLayout()
+            self._ab_buttons = {}
+            for slot in ('A', 'B'):
+                button = QPushButton(slot)
+                button.setCheckable(True)
+                button.setAutoExclusive(True)
+                button.clicked.connect(lambda checked=False, key=slot: self._switch_loadout(key))
+                self._ab_buttons[slot] = button
+                bar.addWidget(button)
+            self._ab_buttons['A'].setChecked(True)
+            reset = QPushButton('Restore original' if get_language() == 'en' else '恢复原配置')
+            reset.clicked.connect(lambda: self._switch_loadout(self._ab_active, restore=True))
+            bar.addWidget(reset)
+            option_layout.insertLayout(0, bar)
+            self._ab_summary = QLabel()
+            self._ab_summary.setWordWrap(True)
+            self._ab_summary.setTextFormat(Qt.PlainText)
+            option_layout.insertWidget(1, self._ab_summary)
+            self._ab_summary.setProperty('orbit', 'meta')
+            self._loadout_delta = LoadoutChanges()
+            option_layout.addWidget(self._loadout_delta)
+            self._ab_active = 'A'
             self._update_option_details()
+            self._ab_original = tuple(combo.currentIndex() for combo in self.option_combo_map)
+            self._ab_choices = dict.fromkeys(('A', 'B'), self._ab_original)
+            self._ab_baseline = self._loadout_values()
+            self._ab_readings = {slot: self._ab_baseline.copy() for slot in ('A', 'B')}
+            if loadouts is not None:
+                self._restore_loadouts(loadouts)
+            self._refresh_loadout_summary()
         else:
             self._update_selected_squad_members()
             self._update_equipment_sections()
             self._update_common_parameters()
             self._update_condition_parameters()
 
-        self._add_dossier_section("armament", tr("装备配置选项"), option_container, first=True)
-        if unit.get("Type") == 2:
-            self._add_unit_dps_chart_section()
-            self._add_anti_tank_armor_chart_section()
-        else:
-            self._add_ammo_performance_chart_section()
+        links = QFrame()
+        links.setProperty('orbit', 'strip')
+        link_layout = QVBoxLayout(links)
+        link_layout.addWidget(self._loadout_links)
+        actions = ChartToolFlow()
+        actions.addWidget(self._weapon_jump)
+        actions.addWidget(self._ammo_jump)
+        if self.in_catalog:
+            compare = QPushButton(local('对比配装', 'Compare'))
+            compare.setProperty('orbit', 'primary')
+            compare.clicked.connect(lambda: self.compare_loadout.emit())
+            actions.addWidget(compare)
+            battle = QPushButton(local('模拟战斗', 'Battle'))
+            battle.clicked.connect(lambda: self.battle_loadout.emit())
+            actions.addWidget(battle)
+        link_layout.addLayout(actions)
+        self._dossier_pages['armament'].insertWidget(0, links)
+        rankings = QWidget()
+        rankings_layout = QVBoxLayout(rankings)
+        rankings_layout.setContentsMargins(0, 0, 0, 0)
+        title = QLabel(local('同类属性百分位', 'Category percentiles'))
+        title.setProperty('orbit', 'heading')
+        rankings_layout.addWidget(title)
+        rankings_layout.addWidget(self._loadout_peers)
+        self._add_dossier_section("armament", tr("装备配置选项"),
+                                  _LoadoutPanels(option_container, rankings), first=True)
+        self.dossier_tabs.currentChanged.connect(self._populate_armament)
 
         # ============ 9. 小队编制成员 ============
         squad_container = QWidget()
@@ -357,10 +486,46 @@ class UnitDetailView(
         if any(self.dm.get_squad_member_change_info(opt) or self.dm.get_option_unit_replacement(opt)[0] > 0
                for mod in modifications for opt in self.dm.get_modification_options(mod.get("Id"))):
             hint = QLabel(tr("提示：部分配置选项会更改上方的小队编制，详见“装备配置选项”卡片。"))
-            hint.setStyleSheet("color: #aaaaaa; font-style: italic; padding: 4px;")
+            hint.setProperty('orbit', 'meta')
             hint.setWordWrap(True)
             self._dossier_pages["overview"].addWidget(hint)
 
-        for layout in self._dossier_pages.values():
-            layout.addStretch()
+        for key, layout in self._dossier_pages.items():
+            if key != 'armament':
+                layout.addStretch()
+        from badata_ui.charts.workbench import dossier
+        dossier(self, 'Units', unit)
         self._initializing = False
+        self.dossier_page_changed.emit(self.dossier_tabs.currentIndex())
+
+    def _populate_armament(self, index):
+        if index != 1 or self._armament_loaded:
+            return
+        self._armament_loaded = True
+        self._update_weapon_turret_section(self.current_effective_unit_id)
+        if self.dm.id_maps['Units'][self.current_unit_id].get('Type') == 2:
+            self._add_unit_dps_chart_section()
+            self._add_anti_tank_armor_chart_section()
+        else:
+            self._add_ammo_performance_chart_section()
+        self._dossier_pages['armament'].addStretch()
+
+    def _refresh_loadout_links(self):
+        previous = self._loadout_links.currentData()
+        self._loadout_links.clear()
+        pairs = self.dm.get_unit_weapons_and_ammo_all(self.current_effective_unit_id, self.current_selected_options)
+        seen = set()
+        for pair in pairs:
+            weapon, ammo = pair.get('weapon'), pair.get('ammo')
+            if not weapon or not ammo:
+                continue
+            key = (weapon['Id'], ammo['Id'])
+            if key in seen:
+                continue
+            seen.add(key)
+            label = '   /   '.join(f"{row.get('HUDName') or row.get('Name')}  #{row['Id']}" for row in (weapon, ammo))
+            self._loadout_links.addItem(label, key)
+            if key == previous:
+                self._loadout_links.setCurrentIndex(self._loadout_links.count() - 1)
+        for widget in (self._loadout_links, self._weapon_jump, self._ammo_jump):
+            widget.setVisible(bool(seen))

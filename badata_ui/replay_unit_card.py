@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGroupBox, QHBox
                                QMenu, QPushButton, QScrollArea, QSizePolicy, QTabWidget,
                                QToolButton, QVBoxLayout, QWidget)
 
+from badata.i18n.display_formats import replay_time
 from badata.i18n.i18n import get_language, tr
 from .record_artwork import RecordArtwork, REPLAY_ART_FIELD, UNIT_ART_FIELDS
 from .replay_configuration_details import RecordedOption
@@ -46,6 +47,25 @@ def _merge_weapons(weapons):
                     entry[3] = True
     return tuple((weapon_id, name, tuple(sources), tuple(ids), unknown)
                  for weapon_id, (name, sources, ids, unknown) in groups.items())
+
+
+def hover_summary(unit, record, player, side, weapons):
+    name = record.get('HUDName') or record.get('Name') or tr('未知单位')
+    faction = tr({'blue': '蓝方', 'red': '红方'}.get(side, '未知阵营'))
+    status = unit.status
+    stamp = _time(status.recorded_at_ms) if status.recorded_at_ms is not None else tr('未知')
+    hp = _number(status.health_points)
+    ammo = (tr('记录弹药：{count} 种').format(count=len(status.ammo)) if status.ammo is not None
+            else tr('记录弹药：未知'))
+    cost = record.get('Cost')
+    base = _number(cost) if type(cost) in (int, float) else tr('未知')
+    primary = (', '.join(w.name or f'ID {w.weapon_id}' for w in weapons[:2]) if weapons else
+               tr('未知') if weapons is None else tr('无武器'))
+    labels = ('Recorded', 'Base cost', 'Weapons') if get_language() == 'en' else ('记录于', '基础费用', '武器')
+    radar = 'Radar unknown' if get_language() == 'en' else '雷达状态未知'
+    lines = [f'{name} · #{unit.net_id}', f"{faction} · {player or tr('未知玩家')}",
+             f'{labels[0]} {stamp} · HP {hp} · {ammo}', f'{labels[1]} {base} · {labels[2]} {primary}', radar]
+    return '<br>'.join(escape(line) for line in lines)
 
 
 def _weapon_source(source):
@@ -88,9 +108,7 @@ def _ammo_name(records, ammo_id):
 def _time(ms):
     if ms is None:
         return tr('未知')
-    minutes, rest = divmod(ms, 60_000)
-    seconds, millis = divmod(rest, 1000)
-    return f'{minutes:02d}:{seconds:02d}.{millis:03d}'
+    return replay_time(ms)
 
 
 def _observed(text, ms, source):
@@ -143,6 +161,7 @@ class _CatalogLabel(QLabel):
 class ReplayUnitCard(QGroupBox):
     locate_requested = Signal(int)
     follow_requested = Signal(int)
+    analysis_requested = Signal(str, object, object)
     catalog_requested = Signal(str, object)  # Kind and exact catalog ID, never replay NetId.
 
     event_page_active_changed = Signal(bool)
@@ -193,6 +212,32 @@ class ReplayUnitCard(QGroupBox):
         self.more_button.setMenu(self._more_menu)
         actions.addWidget(self.more_button)
         head_layout.addLayout(actions)
+        shortcuts = QHBoxLayout()
+        shortcuts.setSpacing(3)
+        self._actions = {}
+        for action, zh, en, hint, english in (
+            ('unit', '档案', 'Profile', '查看单位资料', 'Open unit profile'),
+            ('compare', '对比', 'Compare', '将配置加入单位对比', 'Add this configuration to comparison'),
+            ('battle', '模拟', 'Simulate', '带入模拟战斗，不启动计算', 'Add to battle setup without running'),
+            ('range', '射程', 'Range', '查看已核实武器与弹药的资料射程', 'Show ranges for identified weapon and ammunition pairs'),
+        ):
+            button = QToolButton()
+            button.setText(en if get_language() == 'en' else zh)
+            button.setToolTip(english if get_language() == 'en' else hint)
+            button.setAccessibleName(button.toolTip())
+            button.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
+            button.clicked.connect(lambda _=False, key=action: self._quick_action(key))
+            self._actions[action] = button
+            shortcuts.addWidget(button)
+        head_layout.addLayout(shortcuts)
+        extra = QHBoxLayout()
+        self.engagement = QPushButton('Engagement' if get_language() == 'en' else '交战分析', autoDefault=False)
+        self.engagement.clicked.connect(lambda: self.analysis_requested.emit('engagement', None, None))
+        self.to_deck = QPushButton('To deck' if get_language() == 'en' else '带入卡组', autoDefault=False)
+        self.to_deck.clicked.connect(lambda: self._quick_action('deck'))
+        extra.addWidget(self.engagement)
+        extra.addWidget(self.to_deck)
+        head_layout.addLayout(extra)
         layout.addWidget(header)
 
         self.tabs = QTabWidget()
@@ -268,6 +313,36 @@ class ReplayUnitCard(QGroupBox):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
         return content, layout
+
+    def _quick_action(self, action):
+        if not self._live_details or self._catalog_unit_id is None:
+            return
+        if action == 'unit':
+            self._open_catalog('unit', self._catalog_unit_id)
+        elif action == 'range':
+            from .replay_unit_actions import show_ranges
+            pairs = [dict(weapon=self._weapon_records[wid], ammo=self._ammo_records[aid])
+                     for wid, _, _, ids, _ in self._weapon_inputs or () if wid in self._weapon_records
+                     for aid in ids if aid in self._ammo_records]
+            show_ranges(self, self._identity_summary, pairs)
+        else:
+            self.analysis_requested.emit(action, self._catalog_unit_id, self._recorded_options)
+
+    def open_spotting_tool(self, *, evidence: bool):
+        self.tabs.setCurrentWidget(self._spotting_page)
+        self._spotting_page.verticalScrollBar().setValue(0)
+        for i in range(self._spotting_list.count()):
+            card = self._spotting_list.itemAt(i).widget()
+            if card.isHidden():
+                continue
+            toggle = card.findChild(QToolButton)
+            if toggle is not None:
+                toggle.setChecked(evidence)
+                toggle.setFocus()
+                self._spotting_page.ensureWidgetVisible(toggle)
+                if evidence:
+                    self._spotting_page.ensureWidgetVisible(card)
+                return
 
     def _open_catalog(self, kind, record_id):
         records = {'weapon': self._weapon_records, 'ammo': self._ammo_records}
@@ -484,22 +559,24 @@ class ReplayUnitCard(QGroupBox):
                     art.set_record('unit', dict(zip(_UNIT_ART, art_key)) if art_key else None)
                     self._spotting_cards[key] = card, art, label, toggle, details, art_key
                 title = tr('{name} · NetId {id}').format(name=name or tr('未知单位'), id=net_id)
-                text = f'{title}\n{_time(first_ms)}–{_time(last_ms)}'
+                distance = basis[0]
+                distance_text = (f'{distance:.2f} m' if distance is not None and isfinite(distance)
+                                 and distance >= 0 else tr('未知'))
+                text = f'{title}\n{_time(first_ms)}–{_time(last_ms)} · {distance_text}'
                 if label.text() != text:
                     label.setText(text)
                 toggle.setText(tr('依据'))
                 toggle.setAccessibleName(f"{tr('依据')} · {title}")
-                distance, budget, total = basis[0], basis[5], basis[8]
-                valid = all(v is not None and isfinite(v) and v >= 0 for v in (distance, budget, total))
-                if valid and total >= distance and budget >= total - distance:
-                    limit = budget - (total - distance)
+                budget, required = basis[5], basis[8]
+                valid = all(v is not None and isfinite(v) and v >= 0 for v in (distance, budget, required))
+                if valid and required >= distance and budget >= required - distance:
+                    limit = budget - (required - distance)
                     current, maximum = f'{distance:.2f}', f'{limit:.2f}'
                     op = '≈' if current == maximum else ('<' if distance < limit else '>')
                     lines = [f"{tr('回放视野距离比较')}：{maximum} m",
                              f"{tr('回放视野当前距离')}：{current} m {op} {maximum} m"]
                 else:
-                    current = f'{distance:.2f} m' if distance is not None and isfinite(distance) and distance >= 0 else tr('未知')
-                    lines = [f"{tr('回放视野距离比较')}：{tr('未知')}", f"{tr('回放视野当前距离')}：{current}"]
+                    lines = [f"{tr('回放视野距离比较')}：{tr('未知')}", f"{tr('回放视野当前距离')}：{distance_text}"]
                 if candidate_reason == 'fa_catalog_only':
                     lines.append(tr('Freedom Arrow 目录候选：通过目录和可用地图数据筛选，不代表实录发现。'))
                     lines.append(tr('飞行高度按离地高度分档；配装缺失时可能采用目录默认值。'))
@@ -659,6 +736,14 @@ class ReplayUnitCard(QGroupBox):
         if unit_record is not None or live_details:
             self._catalog_unit_id = catalog_unit_id if type(catalog_unit_id) is int and unit_record is not None else None
         self.unit_link.setVisible(self._catalog_unit_id is not None)
+        self._recorded_options = option_ids if live_details else None
+        self.engagement.setEnabled(unit_id is not None)
+        verified = live_details and self._catalog_unit_id is not None and self._recorded_options is not None
+        self.to_deck.setEnabled(verified)
+        self.to_deck.setToolTip('' if verified else ('Verified loadout required' if get_language() == 'en'
+                                                     else '需要可核实的实录配置'))
+        for button in self._actions.values():
+            button.setEnabled(live_details and self._catalog_unit_id is not None)
         weapon_key = None
         detail = ''
         self._observed_ammo = self._observed_ammo_time = None

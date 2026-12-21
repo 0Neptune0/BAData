@@ -13,26 +13,24 @@ class UnitMembers:
         squad_members = [sm for sm in self.dm.raw_data.get("SquadMembers", []) if sm.get("UnitId") == unit_id]
         if not squad_members:
             no_sq = QLabel(tr("该单位非小队编制"))
-            no_sq.setStyleSheet("color: #777777; font-style: italic; padding: 4px;")
+            no_sq.setProperty('orbit', 'meta')
             self.squad_list_layout.addWidget(no_sq)
         else:
             squad_box = QFrame()
-            squad_box.setStyleSheet(
-                "QFrame { background-color: #080B0D; border: 1px solid #1f1f1f; border-radius: 4px; padding: 6px; }"
-            )
+            squad_box.setProperty('orbit', 'panel')
             squad_layout = QVBoxLayout(squad_box)
             for idx, member in enumerate(squad_members, 1):
                 card = self._create_squad_member_card(member, idx)
                 squad_layout.addWidget(card)
             self.squad_list_layout.addWidget(squad_box)
 
-    def _member_weapon_summary(self, member, prefix, style):
+    def _member_weapon_summary(self, member, prefix):
         row = QWidget()
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
         label = QLabel(prefix)
-        label.setStyleSheet(style)
+        label.setProperty('orbit', 'meta')
         layout.addWidget(label)
         weapons = self.dm.id_maps.get("Weapons", {})
         displayed = False
@@ -40,15 +38,15 @@ class UnitMembers:
             weapon_id = member.get(key)
             if not weapon_id:
                 continue
-            name = self.dm.get_name("Weapons", weapon_id)
+            name = weapons.get(weapon_id, {}).get('HUDName') or self.dm.get_name("Weapons", weapon_id)
             if not name or (key == "SpecialWeaponId" and name == "None / 无"):
                 continue
             if displayed:
                 separator = QLabel("+")
-                separator.setStyleSheet(style)
+                separator.setProperty('orbit', 'meta')
                 layout.addWidget(separator)
             label = QLabel(name)
-            label.setStyleSheet(style)
+            label.setProperty('orbit', 'meta')
             label.setWordWrap(True)
             layout.addWidget(self._record_name_widget(label, 'weapon', weapons.get(weapon_id)))
             displayed = True
@@ -66,10 +64,10 @@ class UnitMembers:
     def _show_member_detail(self, member):
         self._clear_layout(self.member_detail_layout)
         detail_card = QFrame()
-        detail_card.setStyleSheet("QFrame { background-color: #11181C; border: 1px solid #00ffff; border-radius: 6px; padding: 8px; }")
+        detail_card.setProperty('orbit', 'panel')
         detail_layout = QVBoxLayout(detail_card)
         title = QLabel(f"{tr('成员详情 - ')}{member.get('ModelFileName', '?')} (ID: {member.get('Id')})")
-        title.setStyleSheet("color: #00ffff; font-weight: bold; font-size: 13px;")
+        title.setProperty('orbit', 'key')
         detail_layout.addWidget(title)
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -93,29 +91,28 @@ class UnitMembers:
     def _create_squad_member_card(self, member, idx):
         """创建可展开的小队成员卡片，点击标题栏展开/收起详细信息"""
         outer = QFrame()
-        outer.setStyleSheet(
-            "QFrame { background-color: #0A0F12; border: 1px solid #2a2a2a;"
-            " border-radius: 4px; }"
-        )
+        outer.setProperty('orbit', 'panel')
         outer_layout = QVBoxLayout(outer)
         outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.setSpacing(0)
 
         # ---- 标题栏（点击展开） ----
         header = ClickableFrame()
-        header.setStyleSheet("QFrame { background-color: transparent; }")
+        header.setProperty('orbit', 'strip')
         header.setCursor(Qt.PointingHandCursor)
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(8, 4, 8, 4)
         header_layout.setSpacing(6)
 
         lbl_idx = QLabel(f"#{idx}")
-        lbl_idx.setStyleSheet("color: #00aaff; font-weight: bold; min-width: 30px;")
+        lbl_idx.setProperty('orbit', 'key')
         lbl_name = QLabel(member.get("ModelFileName", "Soldier"))
-        lbl_name.setStyleSheet("color: #ffffff; font-weight: bold; min-width: 180px;")
+        lbl_name.setProperty('orbit', 'key')
         lbl_priority = QLabel(f"{tr('死亡优先级: ')}{member.get('DeathPriority', 0)}")
-        lbl_priority.setStyleSheet("color: #888888; font-size: 10px; min-width: 80px;")
-        lbl_weapon = self._member_weapon_summary(member, tr('武器: '), "color: #88aacc;")
+        lbl_priority.setProperty('orbit', 'meta')
+        lbl_name.setWordWrap(True)
+        lbl_priority.setWordWrap(True)
+        lbl_weapon = self._member_weapon_summary(member, tr('武器: '))
         arrow = QToolButton()
         arrow.setArrowType(Qt.RightArrow)
         arrow.setAutoRaise(True)

@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-from badata.i18n.i18n import tr
+from badata.i18n.i18n import get_language, tr
 
 
 _STEAM_APP_ID = "1604270"
@@ -130,7 +130,9 @@ def apply_mod_tables(base_tables, mod_dir):
             elif not isinstance(patch, dict) or "Id" in patch:
                 raise ValueError(f"{path}: invalid patch for ID {row_id}")
             elif row_id not in rows and not required <= patch.keys():
-                raise ValueError(f"{path}: partial patch for missing base ID {row_id}")
+                hint = ("Re-extract the base game data in Settings and check that the mod matches the game version."
+                        if get_language() == "en" else "请在设置中重新提取原版数据，并确认模组与游戏版本匹配。")
+                raise ValueError(f"{path}: partial patch for missing base ID {row_id}. {hint}")
             else:
                 for field in _INDEX_FIELDS.get(table, ()):
                     value = patch.get(field)

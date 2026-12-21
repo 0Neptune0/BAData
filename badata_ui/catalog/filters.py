@@ -3,6 +3,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QListWidgetItem
 from badata.i18n.i18n import get_language, tr
 from badata_ui.catalog.presentation import calculate_dps, get_unit_type_name, get_weapon_type_name
+from badata_ui.catalog.unit.browser import filter_label, matches_profile
+from badata_ui.catalog.unit.profiles import UnitProfiles, local
 from badata_ui.trajectory_charts import get_trajectory_type_name
 from badata_ui.view_filters import filter_browser_records, sort_browser_records
 
@@ -73,10 +75,18 @@ class CatalogFilters:
 
     def reload_records(self):
         """Refresh source-dependent facet options and restore selection by record ID."""
-        self._dps_refresh_pending = None
+        self._dps_refresh_pending = False
+        self._catalog_scroll = None
+        if self.data_key == 'Units':
+            self.profiles = UnitProfiles(self.dm)
+            self.unit_filters = {}
+            self._only_favorites.setChecked(False)
+            blocked = self._cost_cap.blockSignals(True)
+            self._cost_cap.setCurrentIndex(0)
+            self._cost_cap.blockSignals(blocked)
         self.init_categories()
         self._refresh_filter_tooltips()
-        self.filter_items(defer_detail=not self.isVisible())
+        self.filter_items()
 
     def init_categories(self):
         items = self.dm.raw_data.get(self.data_key, [])
@@ -124,14 +134,12 @@ class CatalogFilters:
         self._filter_timer.start()
 
     def _apply_filter_controls(self):
-        self.filter_items(keep_detail=True)
+        self.filter_items()
 
-    def filter_items(self, *, defer_detail=False, restore_selection=None, render_detail=True, keep_detail=False):
+    def filter_items(self, *, restore_selection=None):
         self._filter_timer.stop()
         current = self.item_list.currentItem()
         current_id = current.data(Qt.UserRole) if current is not None else None
-        old_row = self.item_list.currentRow()
-        previous_record = self.filtered_items[old_row] if 0 <= old_row < len(self.filtered_items) else None
         selected_ids = {item.data(Qt.UserRole) for item in self.item_list.selectedItems()}
         if restore_selection is not None:
             current_id, selected_ids = restore_selection
@@ -160,6 +168,15 @@ class CatalogFilters:
             countries_for=lambda item: cached_value(self._filter_country_cache, self._get_item_country_names, item),
         )
 
+        if self.data_key == 'Units':
+            if self._only_favorites.isChecked():
+                matches = [row for row in matches if row['Id'] in self._favorite_ids]
+            cap = self._cost_cap.currentData()
+            if cap is not None:
+                matches = [row for row in matches
+                           if (cost := self.profiles.default(row['Id'])['cost']) is not None and cost <= cap]
+        if self.unit_filters:
+            matches = [row for row in matches if matches_profile(self.profiles, row['Id'], self.unit_filters)]
         sort_mode = self.sort_combo.currentIndex()
         numeric_values = {}
         numeric_value_for = None
@@ -182,7 +199,10 @@ class CatalogFilters:
         self.filtered_items = sort_browser_records(matches, sort_mode, numeric_value_for=numeric_value_for)
 
         updates_enabled = self.item_list.updatesEnabled()
-        self.item_list.setUpdatesEnabled(False)
+        # A stacked page can inherit a temporary paint suspension during show.
+        # Explicitly disabling the child then would outlive the parent's suspension.
+        if updates_enabled:
+            self.item_list.setUpdatesEnabled(False)
         blocked = self.item_list.blockSignals(True)
         try:
             self._browser_icons.clear()
@@ -191,6 +211,8 @@ class CatalogFilters:
             for item in self.filtered_items:
                 list_item = QListWidgetItem(self._get_item_display_text(item, numeric_values))
                 list_item.setData(Qt.UserRole, item.get("Id"))
+                if self.data_key == 'Weapons' and numeric_value_for is not None:
+                    list_item.setData(Qt.UserRole + 1, numeric_value_for(item))
                 metadata = [f"ID: {item.get('Id')}"]
                 if item.get('HUDName') and item.get('Name') and item['Name'] != item['HUDName']:
                     metadata.append(item['Name'])
@@ -209,31 +231,19 @@ class CatalogFilters:
                 if restore_selection is not None or len(selected_ids) > 1 or self._hidden_selection or (self.data_key != "Units" and selected_ids):
                     surviving = [self.item_list.item(row) for row, item in enumerate(self.filtered_items)
                                  if item.get("Id") in selected_ids]
-                    if surviving or restore_selection is not None:
-                        self.item_list.clearSelection()
-                        for item in surviving:
-                            item.setSelected(True)
+                    self.item_list.clearSelection()
+                    for item in surviving:
+                        item.setSelected(True)
             else:
                 self._navigation_receipt.hide()
-                self.detail_view.clear()
         finally:
             self.item_list.blockSignals(blocked)
-            self.item_list.setUpdatesEnabled(updates_enabled)
+            if updates_enabled:
+                self.item_list.setUpdatesEnabled(True)
         self._queue_browser_icons()
         self.update_compare_button()
         self._update_filter_feedback()
-        if not render_detail:
-            return
-        current = self.item_list.currentItem()
-        if current is None:
-            self._detail_pending = False
-            return
-        same_detail = (keep_detail and restore_selection is None and not self._detail_pending
-                       and self.filtered_items[self.item_list.currentRow()] is previous_record)
-        if not same_detail:
-            self._detail_pending = defer_detail
-            if not defer_detail:
-                self.on_select_item(current, None)
+        self._preview_selection()
 
     def _queue_browser_icons(self, *_):
         if self.data_key in ('Units', 'Weapons', 'Ammunitions'):
@@ -251,14 +261,19 @@ class CatalogFilters:
             rect = view.visualItemRect(widget_item)
             if rect.top() > viewport.bottom():
                 break
-            if row in self._browser_icon_rows:
+            if row in self._browser_icon_rows or not rect.intersects(viewport):
                 continue
             self._browser_icon_rows.add(row)
-            self._browser_icons.request(kind, self.filtered_items[row], widget_item.setIcon, size=(48, 24))
+            self._browser_icons.request(kind, self.filtered_items[row], widget_item.setIcon,
+                                        size=(view.iconSize().width(), view.iconSize().height()))
 
     def _update_filter_feedback(self):
         query = self.search_input.text().strip()
         conditions = [tr("搜索：{value}").format(value=query)] if query else []
+        if self.data_key == 'Units' and self._only_favorites.isChecked():
+            conditions.append(local('★ 收藏', '★ Favorites'))
+        if self.unit_filters:
+            conditions.append(filter_label(self.dm, self.unit_filters))
         conditions.extend(combo.currentText() for combo in self._filter_combos[:-1] if combo.currentIndex() > 0)
         if self.sort_combo.currentIndex() > 0:
             conditions.append(tr("排序：{value}").format(value=self.sort_combo.currentText()))
@@ -266,9 +281,11 @@ class CatalogFilters:
         shown = len(self.filtered_items)
         counts = tr("匹配 {shown} / {total} 项").format(shown=shown, total=total)
         summary = " · ".join([counts, *conditions])
+        if self.data_key == 'Units':
+            summary = local('默认配装', 'Default loadout') + ' · ' + summary
         if self._filter_summary.text() != summary:
             self._filter_summary.setText(summary)
-        self._filter_summary.show()
+        self._filter_summary.setVisible(self._index_browser is None or bool(conditions) or self.data_key != 'Units')
         self._reset_filters_button.setEnabled(bool(conditions))
         self._reset_filter_action.setEnabled(bool(conditions))
         self._filter_more.setEnabled(bool(conditions))

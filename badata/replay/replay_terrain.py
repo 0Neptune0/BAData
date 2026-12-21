@@ -146,24 +146,28 @@ def _decode_tiles(payload, side, tile_count):
     return tuple(result)
 
 
+TERRAIN_LAYOUTS = {
+    'suwalki': ('Suwalki', 23, 198, 9), 'airbase': ('Airbase', 6, 1766, 9),
+    'airport': ('Airport', 7, 321, 9), 'ruda': ('Ruda', 22, 196, 9),
+    'jelgava': ('Jelgava', 15, 206, 9), 'narva': ('Narva', 18, 431, 9),
+    'dam': ('Dam', 12, 170, 6), 'baltiisk': ('Baltiisk', 8, 186, 9),
+    'central village': ('Central Village', 9, 239, 9),
+    'chernyakhovsk': ('Chernyakhovsk', 10, 259, 6),
+    'coast': ('Coast', 11, 278, 6), 'frontiers': ('Frontiers', 13, 237, 9),
+    'ignalina powerplant': ('Ignalina Powerplant', 14, 154, 6),
+    'kaliningrad': ('Kaliningrad', 16, 153, 6), 'klaipeda': ('Klaipeda', 17, 160, 8),
+    'oil refinery': ('Oil refinery', 19, 183, 9), 'parnu': ('Parnu', 20, 224, 8),
+    'river': ('River', 21, 200, 9), 'tallinn harbour': ('Tallinn Harbour', 24, 253, 9),
+    'kadaga military base': ('Kadaga Military Base', 25, 188, 9),
+    'coal mountain': ('Coal Mountain', 26, 209, 9), 'daugavpils': ('Daugavpils', 27, 211, 9),
+}
+
+
 def read_stock_terrain(scene, *, stride=16):
     """Return verified stock heightfields; an optional stride supports offline comparison."""
     if type(stride) is not int or stride < 8 or 2048 % stride:
         raise ValueError('Terrain sampling stride must divide 2048 and be at least 8')
-    layouts = {'suwalki': ('Suwalki', 23, 198, 9), 'airbase': ('Airbase', 6, 1766, 9),
-               'airport': ('Airport', 7, 321, 9), 'ruda': ('Ruda', 22, 196, 9),
-               'jelgava': ('Jelgava', 15, 206, 9), 'narva': ('Narva', 18, 405, 9),
-               'dam': ('Dam', 12, 170, 6), 'baltiisk': ('Baltiisk', 8, 186, 9),
-               'central village': ('Central Village', 9, 239, 9),
-               'chernyakhovsk': ('Chernyakhovsk', 10, 259, 6),
-               'coast': ('Coast', 11, 278, 6), 'frontiers': ('Frontiers', 13, 237, 9),
-               'ignalina powerplant': ('Ignalina Powerplant', 14, 154, 6),
-               'kaliningrad': ('Kaliningrad', 16, 153, 6), 'klaipeda': ('Klaipeda', 17, 160, 8),
-               'oil refinery': ('Oil refinery', 19, 183, 9), 'parnu': ('Parnu', 20, 224, 8),
-               'river': ('River', 21, 200, 9), 'tallinn harbour': ('Tallinn Harbour', 24, 253, 9),
-               'kadaga military base': ('Kadaga Military Base', 25, 188, 9),
-               'coal mountain': ('Coal Mountain', 26, 209, 9), 'daugavpils': ('Daugavpils', 27, 214, 9)}
-    spec = layouts.get((scene or '').casefold())
+    spec = TERRAIN_LAYOUTS.get((scene or '').casefold())
     if spec is None:
         return ()
     name, level, first_tile, tile_count = spec

@@ -5,16 +5,19 @@ from pathlib import Path
 from PySide6.QtCore import QThreadPool, QTimer, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QTextEdit)
 
 from badata.analytics.store import Store
 from badata.replay.source_identity import stamp
 from badata_ui.replay_bridge import ReplayBinding, ReplayBridge
+from badata_ui.chart_toolbar import ChartToolFlow
+from badata_ui.theme import orbit_colors
 from badata_ui.common.base_page import BasePage
 from badata_ui.common.static_copy import combo_captions, header_captions, refresh_static, static_text, tab_captions
 from badata_ui.common.tasks import TaskSlot
 from .audit import AuditPage
+from .career import CareerPage
 from .import_worker import Events, Import, text
 from .match import MatchPage
 from .review import ReviewPage
@@ -44,16 +47,23 @@ class _AnalyticsView:
         self._requested = None
         self.setAcceptDrops(True)
         layout = QVBoxLayout(self)
+        heading = QHBoxLayout()
+        layout.addLayout(heading)
+        caption = static_text(QLabel(), ('数据分析', 'Analytics'))
+        caption.setProperty('orbit', 'title')
+        heading.addWidget(caption)
         self.title = QLabel()
+        self.title.setProperty('orbit', 'meta')
         self.title.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.title)
+        self.title.setWordWrap(True)
+        heading.addWidget(self.title, 1)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
         library = QWidget()
         self._tab_captions = [('回放资料库', 'Library')]
         self.tabs.addTab(library, text(*self._tab_captions[0]))
         body = QVBoxLayout(library)
-        actions = QHBoxLayout()
+        actions = ChartToolFlow()
         body.addLayout(actions)
 
         def button(row, name, callback):
@@ -63,7 +73,8 @@ class _AnalyticsView:
             row.addWidget(b)
             return b
 
-        button(actions, ('导入回放', 'Import'), self.pick)
+        button(heading, ('跨局热力图', 'Match heatmaps'), self.show_heatmap)
+        button(actions, ('导入回放', 'Import'), self.pick).setProperty('orbit', 'primary')
         button(actions, ('导入目录', 'Import folder'), self.folder)
         button(actions, ('监控目录', 'Watch folder'), self.watch)
         self.watching = QCheckBox(text('自动扫描', 'Auto scan'))
@@ -71,12 +82,16 @@ class _AnalyticsView:
         self.watching.setChecked(bool(self.store.get('watch_enabled', False)))
         self.watching.toggled.connect(lambda value: self.store.put('watch_enabled', value))
         self.watching.setToolTip(self.store.get('watch_path', ''))
-        actions.addStretch()
         button(actions, ('重新分析', 'Rebuild'), self.rebuild)
         button(actions, ('取消任务', 'Cancel job'), self.cancel)
-        filters = QHBoxLayout()
-        body.addLayout(filters)
-        self.query = QLineEdit()
+        button(actions, ('查看导入错误', 'Import errors'), self.errors)
+        strip = QFrame()
+        strip.setProperty('orbit', 'strip')
+        body.addWidget(strip)
+        filters = ChartToolFlow(strip)
+        filters.setContentsMargins(6, 5, 6, 5)
+        self.query = QLineEdit(clearButtonEnabled=True)
+        self.query.setMinimumWidth(244)
         self.query.setPlaceholderText(text('文件名 / 地图 / 日期 / 版本 / 标签 / 分组', 'File / map / date / version / tag / group'))
         self.favorites = QCheckBox(text('只看收藏', 'Favorites'))
         filters.addWidget(self.query)
@@ -86,6 +101,8 @@ class _AnalyticsView:
         for key, label in self._facet_captions.items():
             combo = QComboBox()
             combo.addItem(text(*label))
+            combo.setMinimumContentsLength(8)
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMaximumWidth(160)
             combo.currentIndexChanged.connect(self.filter)
             self.facets[key] = combo
@@ -110,34 +127,46 @@ class _AnalyticsView:
         self.table.setColumnWidth(1, 240)
         self.table.horizontalHeader().setStretchLastSection(True)
         body.addWidget(self.table, 1)
-        preview = QHBoxLayout()
-        body.addLayout(preview)
+        panel = QFrame()
+        panel.setProperty('orbit', 'panel')
+        body.addWidget(panel)
+        preview = QHBoxLayout(panel)
         self.thumbnail = QLabel()
         self.thumbnail.setFixedSize(180, 100)
         self.thumbnail.setAlignment(Qt.AlignmentFlag.AlignCenter)
         preview.addWidget(self.thumbnail)
+        stack = QVBoxLayout()
+        preview.addLayout(stack, 1)
         self.details = QLabel()
+        self.details.setProperty('orbit', 'key')
         self.details.setTextFormat(Qt.TextFormat.PlainText)
         self.details.setWordWrap(True)
-        preview.addWidget(self.details, 1)
-        button(preview, ('清空选择', 'Clear selection'), self.clear_selection)
-        self.prev = button(preview, ('上一页', 'Previous'), lambda: self.show_page(self._page - 1))
+        stack.addWidget(self.details, 1)
+        tools = ChartToolFlow()
+        stack.addLayout(tools)
+        self.report_button = button(tools, ('查看战报', 'Match report'), lambda: self.tabs.setCurrentIndex(1))
+        self.report_button.setProperty('orbit', 'primary')
+        self.replay_button = button(tools, ('打开回放', 'Open replay'), lambda: self.seek(0))
+        self.edit_button = button(tools, ('编辑资料', 'Edit metadata'), self.edit)
+        self.remove_button = button(tools, ('从资料库移除', 'Remove from library'), self.remove)
+        pager = QHBoxLayout()
+        body.addLayout(pager)
+        self.clear_button = button(pager, ('清空选择', 'Clear selection'), self.clear_selection)
+        pager.addStretch()
+        self.prev = button(pager, ('上一页', 'Previous'), lambda: self.show_page(self._page - 1))
         self.counter = QLabel()
-        preview.addWidget(self.counter)
-        self.next = button(preview, ('下一页', 'Next'), lambda: self.show_page(self._page + 1))
-        tools = QHBoxLayout()
-        body.addLayout(tools)
-        button(tools, ('打开回放', 'Open replay'), lambda: self.seek(0))
-        button(tools, ('编辑资料', 'Edit metadata'), self.edit)
-        button(tools, ('从资料库移除', 'Remove from library'), self.remove)
-        tools.addStretch()
-        button(tools, ('查看导入错误', 'Import errors'), self.errors)
+        self.counter.setProperty('orbit', 'mono')
+        pager.addWidget(self.counter)
+        self.next = button(pager, ('下一页', 'Next'), lambda: self.show_page(self._page + 1))
         self.status = QLabel()
+        self.status.setProperty('orbit', 'meta')
+        self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
         self.pages = []
         for cls, label in ((MatchPage, ('单场分析','Match')),
-                           (ReviewPage, ('复盘工作台','Review')), (AuditPage, ('玩家核查','Player audit'))):
+                           (ReviewPage, ('复盘工作台','Review')), (AuditPage, ('玩家核查','Player audit')),
+                           (CareerPage, ('跨局统计','Across matches'))):
             page = cls(self)
             self.pages.append(page)
             self._tab_captions.append(label)
@@ -154,6 +183,11 @@ class _AnalyticsView:
         self.seek_timer.timeout.connect(self.finish_seek)
         self.reload()
 
+    def show_heatmap(self):
+        career = self.pages[-1]
+        self.tabs.setCurrentWidget(career)
+        career.tabs.setCurrentWidget(career.heatmap)
+
     def retranslate_ui(self):
         self.setWindowTitle(text('回放数据分析中心', 'Replay analytics'))
         refresh_static(self)
@@ -164,6 +198,8 @@ class _AnalyticsView:
             combo_captions(combo, (self._facet_captions[key],))
         tab_captions(self.tabs, self._tab_captions)
         header_captions(self.table, self._library_headers)
+        self.update_selection()
+        self.preview()
 
     def selected(self):
         return [self._rows[d] for d in self._selected]
@@ -196,10 +232,14 @@ class _AnalyticsView:
             return [tag.strip() for tag in value.replace('，', ',').replace(';', ',').split(',') if tag.strip()]
         return [value] if value else []
 
-    def reload(self, focus=None):
+    def reload(self, focus=None, *, rebuilt=False):
         rows = self.store.rows()
         self._rows = {row['digest']: row for row in rows}
-        self._current_digest = None
+        if rebuilt:
+            self._current_digest = None
+            for page in self.pages:
+                if isinstance(page, CareerPage):
+                    page.invalidate()
         for key, combo in self.facets.items():
             old, label = combo.currentText(), combo.itemText(0)
             active = combo.currentIndex() > 0
@@ -285,7 +325,8 @@ class _AnalyticsView:
         if target and (not rows or digest != target.digest or Path(rows[0]['path']).absolute() != target.path):
             self.navigation.cancel()
             self.seek_timer.stop()
-        if digest != self._current_digest or not digest:
+        changed = digest != self._current_digest or not digest
+        if changed:
             self._current_digest = digest
             self.data = (self.store.load(digest) or {}) if digest else {}
             self.preview()
@@ -295,12 +336,21 @@ class _AnalyticsView:
             if not self.data:
                 summary += text('   需重新分析', '   Rebuild required')
         self.title.setText(summary)
-        self.refresh_page()
+        self.report_button.setEnabled(bool(self.data))
+        self.replay_button.setEnabled(bool(rows))
+        self.edit_button.setEnabled(len(rows) == 1)
+        self.remove_button.setEnabled(bool(rows))
+        self.clear_button.setEnabled(bool(rows))
+        if changed or isinstance(self.tabs.currentWidget(), (AuditPage, CareerPage)):
+            self.refresh_page()
 
     def preview(self):
         self.thumbnail.clear()
+        self.thumbnail.setToolTip('')
         self.details.clear()
         if not self.data:
+            self.details.setText(text('选择一场回放可预览首个采样位置并查看战报。', 'Select a replay to preview positions and open its report.')
+                                 if not self._selected else text('缺少战报，请重新分析。', 'Report missing. Rebuild this replay.'))
             return
         units = self.data.get('units', [])
         players = self.data.get('players', [])
@@ -317,7 +367,7 @@ class _AnalyticsView:
         width, height = max(xs) - left, max(zs) - bottom
         scale = min(168 / max(1, width), 88 / max(1, height))
         image = QPixmap(180, 100)
-        image.fill(QColor('#203437'))
+        image.fill(QColor(orbit_colors()['night']))
         painter = QPainter(image)
         colors = {'Alpha': '#73baff', 'Bravo': '#ff8675'}
         for x, z, side in points:
@@ -476,11 +526,14 @@ class _AnalyticsView:
             return
         requested, self._requested = self._requested, None
         if not self._auto or self._last:
-            self.reload(None if self._auto or job.force or requested or job.cancel.is_set() else self._last)
+            self.reload(None if self._auto or job.force or requested or job.cancel.is_set() else self._last,
+                        rebuilt=job.force)
         if requested and self._last and not job.cancel.is_set():
             binding, state = requested
             if (binding.current(self.replay) and self._last == state.digest
                     and self.replay.replay_state().matches(state.path, state.digest)):
+                if self._last not in self._matches:
+                    self.reset_filters()
                 self.filter(focus=self._last)
                 self.tabs.setCurrentIndex(1)
             else:
@@ -501,11 +554,19 @@ class _AnalyticsView:
     def analyze_replay(self, player):
         self.replay = player
         state = player.replay_state()
-        if self._job or self._disposed or not state.path or not state.digest or state.pending:
+        if self._disposed or not state.path or not state.digest or state.pending:
+            return
+        # Returning from a jump must not reimport or rebuild the active report.
+        rows = self.selected()
+        if rows and self.data and self.bound(rows[0]):
+            self.navigation.cancel()
+            self.seek_timer.stop()
+            return
+        if self._job:
+            self.status.setText(text('请等待当前任务结束', 'Wait for the active job'))
             return
         self.navigation.cancel()
         self.seek_timer.stop()
-        self.reset_filters()
         self._requested = ReplayBinding.capture(player), state
         self.start([str(state.path)])
 
@@ -517,14 +578,43 @@ class _AnalyticsView:
         player = self.replay
         return player is not None and player.replay_state().matches(row['path'], row['digest'])
 
-    def seek(self, ms, unit=None):
+    def seek_match(self, digest, ms, unit=None, *, position=None):
+        if digest not in self._matches or self._job:
+            self.status.setText(text('请等待任务完成并检查筛选条件。', 'Wait for the active job and check filters.'))
+            return
+        self.filter(focus=digest)
+        if self._current_digest != digest or self._selected != [digest]:
+            self.status.setText(text('目标回放已不在筛选结果中。', 'The replay is no longer in the filtered library.'))
+            return
+        self.seek(ms, unit, position=position)
+
+    def seek_loss(self, ms, unit):
+        target = max(0, ms - 10_000)
+        # NetIds can be recycled. Only select the same sampled life at the earlier time.
+        matches = [u for u in self.data.get('units', ())
+                   if u['id'] == unit and u.get('lost_ms') == ms]
+        life = matches[0] if len(matches) == 1 else None
+        position = None
+        if life:
+            nearest = min((p for p in life['points'] if None not in p),
+                          key=lambda p: abs(p[0] - target), default=None)
+            if nearest:
+                position = tuple(nearest[1:])
+        present = life and life['first_ms'] <= target <= life['last_ms']
+        self.seek(target, unit if present else None, position=position, loss=(unit, ms))
+
+    def seek(self, ms, unit=None, *, position=None, loss=None):
         rows = self.selected()
         if not rows or self._job:
             self.status.setText(text('请先选择回放并等待任务结束', 'Select a replay and wait for the active job'))
             return
         row = rows[0]
         self.seek_timer.stop()
-        self.navigation.request(row, ms, unit)
+        match = self.pages[0]
+        player = (match.player.currentData() if self.tabs.currentWidget() is match
+                  and match.tabs.currentIndex() in (2, 4, 5) else None)
+        self.navigation.request(row, ms, unit, position=position, player_id=int(player) if player else None,
+                                loss=loss)
         self.start([row['path']], expected=row['digest'])
 
     def _activate_player(self):
@@ -550,6 +640,11 @@ class _AnalyticsView:
 
 
 class AnalyticsPage(_AnalyticsView, BasePage):
+    def on_data_changed(self, snapshot):
+        for page in self.pages:
+            if isinstance(page, CareerPage):
+                page.source_changed()
+
     def dispose(self):
         if self._disposed:
             return
@@ -558,7 +653,7 @@ class AnalyticsPage(_AnalyticsView, BasePage):
         self.cancel()
         self._imports.dispose()
         for page in self.pages:
-            if isinstance(page, AuditPage):
+            if isinstance(page, (AuditPage, CareerPage)):
                 page.dispose()
 
 

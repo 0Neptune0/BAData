@@ -25,6 +25,57 @@ class UnitConfiguration:
         values[tr("费用")] = (str(self._displayed_config_cost), self._dossier_meta)
         return values
 
+    def _switch_loadout(self, key, *, restore=False):
+        self._ab_active = key
+        choices = self._ab_original if restore else self._ab_choices[key]
+        for combo, index in zip(self.option_combo_map, choices):
+            blocked = combo.blockSignals(True)
+            combo.setCurrentIndex(index)
+            combo.blockSignals(blocked)
+        self._update_option_details()
+
+    def _restore_loadouts(self, loadouts):
+        """Rebuild translated readings without writing temporary choices to the data manager."""
+        original, choices, active = loadouts
+        self._ab_original, self._ab_choices = original, choices
+        inactive = 'B' if active == 'A' else 'A'
+        temporary = self._temporary_loadout
+        self._temporary_loadout = True
+        try:
+            self._switch_loadout(active, restore=True)
+            self._ab_baseline = self._loadout_values()
+            self._switch_loadout(inactive)
+            self._ab_readings[inactive] = self._loadout_values()
+            self._ab_buttons[active].setChecked(True)
+            self._switch_loadout(active)
+        finally:
+            self._temporary_loadout = temporary
+
+    def _loadout_values(self, current=None):
+        fields = self._configuration_readouts() if current is None else current
+        return {name: value or '—' for name, (value, _) in fields.items()}
+
+    def _refresh_loadout_summary(self, current=None):
+        self._ab_choices[self._ab_active] = tuple(combo.currentIndex() for combo in self.option_combo_map)
+        self._ab_readings[self._ab_active] = self._loadout_values(current)
+        en = get_language() == 'en'
+        lines = ['Original  ·  A  ·  B' if en else '原配置  ·  A  ·  B']
+        for combo, original, a, b in zip(self.option_combo_map, self._ab_original,
+                                         self._ab_choices['A'], self._ab_choices['B']):
+            if a != b or a != original:
+                choices = '  |  '.join(combo.itemText(i) for i in (original, a, b))
+                lines.append(f'{combo.accessibleName()}   {choices}')
+        for name, original in self._ab_baseline.items():
+            a, b = (self._ab_readings[key].get(name, '—') for key in ('A', 'B'))
+            if a != b or a != original:
+                lines.append(f'{name}   {original}  |  {a}  |  {b}')
+        if len(lines) == 1:
+            lines.append('Edit A or B to compare readings.' if en else '切换 A 或 B 后修改配装，即可比较读数。')
+        self._ab_summary.setText('\n'.join(lines))
+        original = [options[index - 1] for options, index in zip(self.option_combo_map.values(), self._ab_original)
+                    if index > 0]
+        self._loadout_delta.refresh(self.dm, self.current_unit_id, original, self.current_selected_options)
+
     def _update_option_details(self):
         previous = None if self._initializing else self._configuration_readouts()
         selected_options = []
@@ -34,7 +85,10 @@ class UnitConfiguration:
                 selected_options.append(options[idx - 1])
 
         self.current_selected_options = selected_options
-        self.dm.set_unit_option_state(self.current_unit_id, selected_options)
+        if getattr(self, 'refresh_analysis', None):
+            self.refresh_analysis()
+        if not self._temporary_loadout:
+            self.dm.set_unit_option_state(self.current_unit_id, selected_options)
 
         self._clear_layout(self.option_detail_layout)
         for opt in selected_options:
@@ -65,6 +119,10 @@ class UnitConfiguration:
             self._config_links.setVisible(bool(changes))
             self._config_feedback.start()
             self._update_unit_dps_chart()
+            self._update_anti_tank_armor_chart()
+            self._update_ammo_perf_chart()
+            if self.option_combo_map:
+                self._refresh_loadout_summary(current)
             self.config_changed.emit()
 
     def _locate_config_field(self, field):
@@ -90,7 +148,14 @@ class UnitConfiguration:
         fade.start()
 
     def _update_equipment_sections(self):
-        self._update_weapon_turret_section(self.current_effective_unit_id)
+        effective = self.dm.get_effective_unit(self.current_unit_id, self.current_selected_options)
+        self._summary_panel.refresh(effective)
+        self._model_comparison.invalidate()
+        self._peer_bars.refresh(self.profiles, self.current_unit_id, self.current_selected_options)
+        self._loadout_peers.refresh(self.profiles, self.current_unit_id, self.current_selected_options)
+        self._refresh_loadout_links()
+        if self._armament_loaded:
+            self._update_weapon_turret_section(self.current_effective_unit_id)
         self._update_armor_section()
         self._update_mobility_section()
         self._update_sensor_section()

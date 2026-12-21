@@ -150,6 +150,7 @@ class BaseDetailView(QWidget):
     def __init__(self, dm: DataManager, parent=None):
         super().__init__(parent)
         self.dm = dm
+        self.in_catalog = False
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setContentsMargins(12, 12, 12, 12)
         self.main_layout.setSpacing(16)
@@ -198,13 +199,7 @@ class BaseDetailView(QWidget):
 
     def create_section_header(self, title_text):
         lbl = QLabel(title_text)
-        lbl.setStyleSheet("""
-            color: #00ffff;
-            font-size: 14px;
-            font-weight: bold;
-            padding-bottom: 4px;
-            border-bottom: 1px solid #333333;
-        """)
+        lbl.setProperty('orbit', 'heading')
         return lbl
 
     def create_field(self, label, value, is_combo=False, combo_items=None, is_blue=False, is_text_edit=False):
@@ -215,7 +210,7 @@ class BaseDetailView(QWidget):
 
         lbl = QLabel(label)
         lbl.setWordWrap(True)
-        lbl.setStyleSheet("color: #888888; font-size: 11px; font-weight: 600; background: transparent;")
+        lbl.setProperty('orbit', 'meta')
         layout.addWidget(lbl)
 
         if is_text_edit:
@@ -226,14 +221,7 @@ class BaseDetailView(QWidget):
             else:
                 content = str(value)
             te.setPlainText(content)
-            te.setStyleSheet("""
-                background-color: #0A0F12;
-                color: #ffffff;
-                border: 1px solid #333333;
-                border-radius: 4px;
-                padding: 4px;
-                font-family: monospace;
-            """)
+            te.setProperty('orbit', 'mono')
             te.setFixedHeight(min(160, 40 + len(content) * 2))
             layout.addWidget(te)
         elif is_combo:
@@ -252,7 +240,7 @@ class BaseDetailView(QWidget):
                 line.setAlignment(Qt.AlignRight)
             line.setToolTip(line.text())
             if is_blue:
-                line.setStyleSheet("color: #00ffff; font-weight: bold;")
+                line.setProperty('orbit', 'key')
             layout.addWidget(line)
 
         return box
@@ -262,6 +250,18 @@ class BaseDetailView(QWidget):
         section = CollapsibleSectionWidget(title, content_widget)
         self.main_layout.addWidget(section)
         return section
+
+    @staticmethod
+    def _relation_summary(record):
+        from html import escape
+        name = record.get('HUDName') or record.get('Name') or record.get('UIName') or ''
+        lines = [f"{name} · ID {record.get('Id')}"]
+        fields = ('Cost', 'MaxStress', 'Stealth', 'MagazineSize', 'ReloadTime', 'TimeBetweenShots',
+                  'AimTimeMin', 'AimTimeMax', 'GroundRange', 'LowAltRange', 'HighAltRange', 'Damage',
+                  'PenetrationAtGroundRange')
+        lines.extend(f"{BaseDetailView._translate_key(key)}  {record[key]}" for key in fields
+                     if record.get(key) is not None)
+        return '<br>'.join(escape(line) for line in lines)
 
     @staticmethod
     def _translate_key(key):
@@ -288,6 +288,9 @@ class BaseDetailView(QWidget):
         return container
 
     def create_compact_field(self, label, value):
-        lbl = QLabel(f"{label}: <span style='color:#ffffff;'>{value if value is not None else ''}</span>")
-        lbl.setStyleSheet("color: #888888; font-size: 10px;")
+        lbl = QLabel(f"{label}  {value if value is not None else '—'}")
+        lbl.setTextFormat(Qt.PlainText)
+        lbl.setWordWrap(True)
+        lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lbl.setProperty('orbit', 'meta')
         return lbl

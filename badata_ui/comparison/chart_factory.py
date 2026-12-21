@@ -18,11 +18,21 @@ from badata_ui.trajectory_charts import (
 )
 
 
+from badata_ui.charts.catalog import title as chart_title
+
+
 class ComparisonChartFactory:
     """comparison / chart factory behavior for CompareDialog."""
 
     def _create_chart_widget(self, chart_type, params):
         """为指定类型创建图表控件"""
+        if chart_type.startswith('telemetry_'):
+            from badata_ui.charts.workbench import Panel
+            entries = [(item, self._entry_options(item) or []) for item in self.items]
+            return Panel(self.dm, self.data_key, entries, int(chart_type.split('_')[1]), fixed=True)
+        if chart_type == "unit_radar":
+            from badata_ui.comparison.radar import LoadoutRadar
+            return LoadoutRadar(self)
         if chart_type == "dps_distance":
             return self._create_dps_distance_chart(params)
         elif chart_type == "ammo_perf":
@@ -137,28 +147,26 @@ class ComparisonChartFactory:
 
     def _create_performance_bar_chart(self, chart_type):
         records = []
-        title = tr("性能对比")
+        title = chart_title(self.data_key, chart_type)
         unit = ""
         if chart_type in ("unit_burst_bar", "unit_sustained_bar"):
             sustained = chart_type == "unit_sustained_bar"
-            title = tr("单位持续DPS对比") if sustained else tr("单位爆发DPS对比")
             unit = "DPS"
             for item in self.items:
                 burst, sustain = self._get_unit_dps(item)
                 records.append((self._display_name(item), sustain if sustained else burst))
         elif chart_type in ("weapon_burst_bar", "weapon_sustained_bar"):
             sustained = chart_type == "weapon_sustained_bar"
-            title = tr("武器持续DPS对比") if sustained else tr("武器爆发DPS对比")
             unit = "DPS"
             for item in self.items:
                 burst, sustain = self.get_weapon_dps(item)
                 records.append((self._display_name(item), sustain if sustained else burst))
         elif chart_type == "ammo_damage_bar":
-            title, unit = tr("弹药对步兵伤害对比"), tr("伤害")
+            unit = tr("伤害")
             for item in self.items:
                 records.append((self._display_name(item), DataManager._get_infantry_damage(item)))
         elif chart_type == "ammo_penetration_bar":
-            title, unit = tr("弹药地面穿深对比"), "mm"
+            unit = "mm"
             for item in self.items:
                 value = item.get("PenetrationAtGroundRange") or item.get("PenetrationAt100m") or 0
                 records.append((self._display_name(item), value))

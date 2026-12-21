@@ -4,6 +4,8 @@ from PySide6.QtWidgets import (
     QSlider, QTabBar, QVBoxLayout, QWidget,
 )
 from badata.i18n.i18n import tr
+from badata_ui.common.static_copy import caption, static_text
+from badata_ui.charts.catalog import ADD, CLASSIC, GROUPS, TABLES, title as chart_title
 from badata_ui.catalog.presentation import parse_armor
 from badata_ui.chart_toolbar import ChartParameterGroup, ChartToolFlow
 from badata_ui.trajectory_charts import mounted_chart_ammunition
@@ -13,48 +15,29 @@ class ComparisonChartTabs:
     """comparison / chart tabs behavior for CompareDialog."""
 
     def _get_chart_options(self):
-        options = []
-        items = self.items
-        if self.data_key == "Units":
-            options.append((tr("单位爆发DPS柱状图"), "unit_burst_bar"))
-            options.append((tr("单位持续DPS柱状图"), "unit_sustained_bar"))
-            if any(item.get("Type") != 2 for item in items):
-                options.append((tr("单位抗性 / 所需弹药数量"), "unit_resistance"))
-            if items:
-                options.append((tr("总 DPS 随距离变化"), "dps_distance"))
-            if any(self._unit_has_ammo_data(item) for item in items):
-                options.append((tr("弹药性能随距离变化"), "ammo_perf"))
-                options.append((tr("弹药伤害随厚度变化"), "armor_damage"))
-            if self._has_air_units(items):
-                options.extend(((tr("转弯半径比较图"), "turn_radius"),
-                                (tr("转弯时间比较图"), "turn_time"),
-                                (tr("转弯半径圆弧图"), "turn_arc")))
-            if any(self._unit_has_ammo_data(item) for item in items):
-                options.append((tr("武器攻击距离图"), "weapon_range"))
-            mounted = self._mounted_chart_loadouts()
-            for label, mode in (("挂载弹药包线图", "envelope"), ("挂载弹药轨迹图", "trajectory")):
-                if any(mounted_chart_ammunition(pairs, mode) for _, _, _, pairs in mounted):
-                    options.append((tr(label), f"mounted_{mode}"))
-            if any(mounted_chart_ammunition(pairs, "trajectory") for _, _, _, pairs in mounted):
-                options.append((tr("弹药轨迹叠加图"), "trajectory_overlay"))
-        elif self.data_key == "Weapons":
-            options.append((tr("武器爆发DPS柱状图"), "weapon_burst_bar"))
-            options.append((tr("武器持续DPS柱状图"), "weapon_sustained_bar"))
-            options.append((tr("弹药穿深随距离变化"), "penetration_distance"))
-            options.append((tr("弹药性能随距离变化"), "ammo_perf"))
-            options.append((tr("弹药伤害随厚度变化"), "armor_damage"))
-            options.append((tr("武器攻击距离图"), "weapon_range"))
-        elif self.data_key == "Ammunitions":
-            options.append((tr("弹药对步兵伤害柱状图"), "ammo_damage_bar"))
-            options.append((tr("弹药地面穿深柱状图"), "ammo_penetration_bar"))
-            options.append((tr("弹药穿深随距离变化"), "penetration_distance"))
-            options.append((tr("弹药性能随距离变化"), "ammo_perf"))
-            options.append((tr("弹药伤害随距离变化 (抗穿/抗破)"), "armor_damage"))
-            if mounted_chart_ammunition([{"ammo": item} for item in items], "envelope"):
-                options.append((tr("弹药包线图"), "mounted_envelope"))
-            if mounted_chart_ammunition([{"ammo": item} for item in items], "trajectory"):
-                options.append((tr("弹药轨迹叠加图"), "trajectory_overlay"))
-        return options
+        table = self.data_key
+        if table not in TABLES:
+            return []
+        types = [key for key in CLASSIC[table] if self._supports_chart(key)]
+        types.extend(f'telemetry_{i}' for i in GROUPS[TABLES.index(table)])
+        return [(chart_title(table, key), key) for key in types]
+
+    def _supports_chart(self, key):
+        if not self.items:
+            return False
+        if key in ('turn_radius', 'turn_time', 'turn_arc'):
+            return self._has_air_units(self.items)
+        if key == 'unit_resistance':
+            return any(item.get('Type') != 2 for item in self.items)
+        if key in ('mounted_envelope', 'mounted_trajectory', 'trajectory_overlay'):
+            mode = 'envelope' if key == 'mounted_envelope' else 'trajectory'
+            if self.data_key == 'Ammunitions':
+                return bool(mounted_chart_ammunition([{'ammo': a} for a in self.items], mode))
+            return any(mounted_chart_ammunition(pairs, mode)
+                       for _, _, _, pairs in self._mounted_chart_loadouts())
+        if self.data_key == 'Units' and key in ('ammo_perf', 'armor_damage', 'weapon_range'):
+            return any(self._unit_has_ammo_data(item) for item in self.items)
+        return True
 
     def _unit_has_ammo_data(self, unit):
         weapon_pairs = self.dm.get_unit_weapons_and_ammo_all(unit.get("Id"), self._entry_options(unit))
@@ -73,11 +56,11 @@ class ComparisonChartTabs:
         return False
 
     def _install_chart_add_tab(self):
-        """在图表标签栏放置常驻的“添加标签页”入口。"""
+        """在图表标签栏放置常驻的“添加图表”入口。"""
         add_page = QWidget()
         add_layout = QVBoxLayout(add_page)
         add_layout.setContentsMargins(12, 12, 12, 12)
-        hint = QLabel(tr("点击「添加标签页」选择要显示的图表"))
+        hint = static_text(QLabel(), ('选择「＋ 添加图表」查看可用图表。', 'Select + Add chart to see available charts.'))
         hint.setStyleSheet("color: #87949A; font-style: italic;")
         hint.setAlignment(Qt.AlignCenter)
         add_layout.addWidget(hint)
@@ -86,9 +69,9 @@ class ComparisonChartTabs:
         add_page.is_add_tab = True
         add_page.detach_pinned = True
         add_page.chart_type = "__add__"
-        self.chart_tabs.insertTab(0, add_page, tr("＋ 添加标签页"))
+        self.chart_tabs.insertTab(0, add_page, caption(ADD))
         self.chart_tabs.setCurrentIndex(0)
-        # “添加标签页”常驻，不提供关闭按钮。
+        # “添加图表”常驻，不提供关闭按钮。
         tab_bar = self.chart_tabs.tabBar()
         tab_bar.setTabButton(0, QTabBar.RightSide, None)
         tab_bar.setTabButton(0, QTabBar.LeftSide, None)
@@ -100,7 +83,7 @@ class ComparisonChartTabs:
         return -1
 
     def _on_chart_tab_clicked(self, index):
-        # 点击“添加标签页”常驻标签即弹出可添加的图表列表。
+        # 点击“添加图表”常驻标签即弹出可添加的图表列表。
         if getattr(self.chart_tabs.widget(index), "is_add_tab", False):
             self._show_add_chart_menu()
 
@@ -191,9 +174,9 @@ class ComparisonChartTabs:
             return page.parameter_groups[kind].flow
         if show_armor or show_scale:
             row = group("calculation" if show_armor else "display")
-            mode = QCheckBox(tr("仅使用装甲值"))
+            mode = static_text(QCheckBox(), "仅使用装甲值")
             row.addWidget(mode)
-            label = QLabel(tr("最大装甲值" if show_scale else "装甲值"))
+            label = static_text(QLabel(), "最大装甲值" if show_scale else "装甲值")
             value = QLineEdit("200" if show_scale else "10")
             value.setFixedWidth(70)
             label.setBuddy(value)
@@ -211,29 +194,29 @@ class ComparisonChartTabs:
             mode.toggled.connect(toggle_armor)
             toggle_armor(False)
         if show_armor:
-            directional_row.addWidget(QLabel(tr("抗穿装甲(动能弹):")))
+            directional_row.addWidget(static_text(QLabel(), ('抗穿', 'Kinetic armor')))
             kinetic_combo = self._make_armor_combo(params["kinetic"])
             directional_row.addWidget(kinetic_combo)
             page.param_controls["kinetic"] = kinetic_combo
-            directional_row.addWidget(QLabel(tr("抗破装甲(化学能弹):")))
+            directional_row.addWidget(static_text(QLabel(), ('抗破', 'Chemical armor')))
             chemical_combo = self._make_armor_combo(params["chemical"])
             directional_row.addWidget(chemical_combo)
             page.param_controls["chemical"] = chemical_combo
         if show_scale:
             # 横轴为装甲厚度时，动能弹与化学能弹各自使用抗穿/抗破上限（双横轴）。
-            directional_row.addWidget(QLabel(tr("最大装甲(抗穿):")))
+            directional_row.addWidget(static_text(QLabel(), ('抗穿上限', 'KE ceiling')))
             kinetic_scale = QLineEdit(f"{float(params['max_kinetic_armor']):.0f}")
             kinetic_scale.setFixedWidth(70)
             directional_row.addWidget(kinetic_scale)
             page.param_controls["max_kinetic_armor"] = kinetic_scale
-            directional_row.addWidget(QLabel(tr("最大装甲(抗破):")))
+            directional_row.addWidget(static_text(QLabel(), ('抗破上限', 'HEAT ceiling')))
             chemical_scale = QLineEdit(f"{float(params['max_chemical_armor']):.0f}")
             chemical_scale.setFixedWidth(70)
             directional_row.addWidget(chemical_scale)
             page.param_controls["max_chemical_armor"] = chemical_scale
         if show_distance:
             row = group("calculation" if show_scale else "display")
-            row.addWidget(QLabel(tr("最大距离:")))
+            row.addWidget(static_text(QLabel(), ('交战距离', 'Engagement distance')))
             distance_slider = self._make_distance_slider(params["distance"])
             row.addWidget(distance_slider)
             # 滑条之外再提供可手动输入的数值框，两者双向同步。
@@ -246,6 +229,23 @@ class ComparisonChartTabs:
             page.param_controls["distance"] = distance_slider
             page.param_controls["distance_input"] = distance_input
         return controls
+
+    @staticmethod
+    def _translate_chart_controls(page):
+        if not getattr(page, 'param_controls', None):
+            return
+        controls = page.findChild(QGroupBox, 'ChartParameters')
+        if controls is None:
+            return
+        controls.setTitle(tr('图表参数'))
+        for group in controls.findChildren(ChartParameterGroup):
+            title, description = group.IMPACTS[group.kind]
+            group.setTitle(tr(title))
+            group.setToolTip(tr(description))
+            group.setAccessibleDescription(tr(description))
+        distance = page.param_controls.get('distance_input')
+        if distance is not None:
+            distance.setToolTip(tr('可直接输入距离（0-5000 米），回车或失焦生效'))
 
     def _on_distance_slider_changed(self, page, value):
         """拖动滑条时同步数值框并刷新图表。"""
@@ -394,11 +394,12 @@ class ComparisonChartTabs:
         self.current_chart_widgets.append(chart_widget)
         self.chart_tabs.setCurrentIndex(index)
         # 菜单选择后明确切换到新页；延后一轮可避免添加页菜单关闭时抢回焦点。
-        QTimer.singleShot(0, lambda index=index: self.chart_tabs.setCurrentIndex(index))
+        QTimer.singleShot(0, page, lambda: self.chart_tabs.setCurrentWidget(page) if self.chart_tabs is not None
+                          and self.chart_tabs.indexOf(page) >= 0 else None)
 
     def _close_chart_tab(self, index):
         page = self.chart_tabs.widget(index)
-        # “添加标签页”常驻，不允许关闭。
+        # “添加图表”常驻，不允许关闭。
         if page is None or getattr(page, "is_add_tab", False):
             return
         self.chart_tabs.removeTab(index)
@@ -408,7 +409,4 @@ class ComparisonChartTabs:
         page.deleteLater()
 
     def _chart_label_for_type(self, chart_type):
-        for label, ctype in self.chart_options:
-            if ctype == chart_type:
-                return label
-        return chart_type
+        return chart_title(self.data_key, chart_type)

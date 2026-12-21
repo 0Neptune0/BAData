@@ -1,10 +1,13 @@
-from PySide6.QtWidgets import QGridLayout, QGroupBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from badata.data.data_manager import iter_squad_weapon_mounts
 from badata.i18n.i18n import tr
 from badata_ui.catalog.cards import WeaponAmmoCard
+from badata_ui.catalog.readings import name_of, mount_quantities, ammo_keys, ammo_values, readings
+from badata_ui.catalog.unit.profiles import display
 from badata_ui.catalog.presentation import calculate_dps, get_weapon_type_name
 from badata_ui.charts.range_display import WeaponRangeWidget
-from badata_ui.common.widgets import ClickableLabel, CollapsibleSectionWidget
+from badata_ui.common.widgets import ClickableLabel
+from badata_ui.catalog.cards import OrbitSection as CollapsibleSectionWidget
 from badata_ui.trajectory_charts import (
     MountedAmmoCharts, get_trajectory_type_name, mounted_chart_ammunition, mounted_flight_band,
 )
@@ -82,7 +85,7 @@ class UnitCards:
         # 没有武器时显示提示
         if not weapon_agg:
             no_w = QLabel(tr("无车载武器"))
-            no_w.setStyleSheet("color: #777777; font-style: italic; padding: 6px;")
+            no_w.setProperty('orbit', 'meta')
             self.weapon_turret_layout.addWidget(no_w)
             return
 
@@ -134,17 +137,17 @@ class UnitCards:
         weapon_row_layout.setSpacing(5)
 
         prefix = QLabel("  └─ ")
-        prefix.setStyleSheet("color: #cccccc; font-size: 11px;")
+        prefix.setProperty('orbit', 'meta')
         weapon_row_layout.addWidget(prefix)
 
         weapon_link = ClickableLabel(w_name)
-        weapon_link.setToolTip(f"{tr('点击查看武器详情 (ID:')}{weapon_id})")
+        weapon_link.setToolTip(self._relation_summary(w_rec))
         weapon_link.clicked.connect(lambda: self.request_navigate.emit("Weapons", weapon_id))
         self._insert_name_artwork(weapon_row_layout, weapon_row_layout.count(), 'weapon', w_rec)
         weapon_row_layout.addWidget(weapon_link)
 
         info = QLabel(f"x{quantity}{tr(' · 挂载来源：')}{source_label}")
-        info.setStyleSheet("color: #888888; font-size: 11px;")
+        info.setProperty('orbit', 'meta')
         weapon_row_layout.addWidget(info)
         weapon_row_layout.addStretch()
 
@@ -153,7 +156,7 @@ class UnitCards:
         ammo_records = self._get_weapon_ammo_records(weapon_id, unit_id)
         if not ammo_records:
             no_ammo = QLabel(tr("      无弹药"))
-            no_ammo.setStyleSheet("color: #777777; font-size: 10px;")
+            no_ammo.setProperty('orbit', 'meta')
             layout.addWidget(no_ammo)
             return
 
@@ -164,19 +167,19 @@ class UnitCards:
             ammo_row_layout.setSpacing(5)
 
             ammo_prefix = QLabel("      ")
-            ammo_prefix.setStyleSheet("color: #ffaa00; font-size: 11px;")
+            ammo_prefix.setProperty('orbit', 'key')
             ammo_row_layout.addWidget(ammo_prefix)
 
             ammo_row_layout.addWidget(self._create_ammo_link(ammo_rec))
 
             b_dps, s_dps = calculate_dps(w_rec, ammo_rec, self.dm) if ammo_rec else (0.0, 0.0)
             dps_info = QLabel(f"{tr(' | 爆发DPS: ')}{b_dps * quantity:.1f}{tr(' | 持续DPS: ')}{s_dps * quantity:.1f}")
-            dps_info.setStyleSheet("color: #888888; font-size: 11px;")
+            dps_info.setProperty('orbit', 'meta')
             ammo_row_layout.addWidget(dps_info)
 
             if blacklisted:
                 bl_label = QLabel(tr(" - 黑名单中"))
-                bl_label.setStyleSheet("color: #ff5555; font-size: 10px;")
+                bl_label.setProperty('orbit', 'key')
                 ammo_row_layout.addWidget(bl_label)
 
             ammo_row_layout.addStretch()
@@ -188,26 +191,13 @@ class UnitCards:
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
 
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(2)
-        row = 0
-        col = 0
-        for key, value in weapon.items():
-            label = self._translate_key(key)
-            if isinstance(value, (list, dict)):
-                continue
-            lbl = self.create_compact_field(label, value)
-            grid.addWidget(lbl, row, col)
-            col += 1
-            if col >= 4:
-                col = 0
-                row += 1
-        layout.addLayout(grid)
+        fields = ('MagazineSize', 'MagazineReloadTimeMin', 'MagazineReloadTimeMax', 'AimTimeMin',
+                  'AimTimeMax', 'ShotsPerBurstMax', 'CanShootOnTheMove', 'StabilizerQuality')
+        layout.addWidget(self._create_fields_grid({k: weapon[k] for k in fields if k in weapon}))
 
         type_name = get_weapon_type_name(weapon.get("Type"))
         type_label = QLabel(f"{tr('类型名称: ')}{type_name}")
-        type_label.setStyleSheet("color: #888888; font-size: 10px;")
+        type_label.setProperty('orbit', 'meta')
         layout.addWidget(type_label)
         return wrapper
 
@@ -228,7 +218,7 @@ class UnitCards:
                     ammo_records.append((ammo_rec, blacklisted))
         return ammo_records
 
-    def _create_ammo_detail_widget(self, ammo_rec, max_rows=999):
+    def _create_ammo_detail_widget(self, ammo_rec):
         if not ammo_rec:
             return QLabel(tr("  弹药记录不存在"))
         wrapper = QWidget()
@@ -236,27 +226,14 @@ class UnitCards:
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
 
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(2)
-        row = 0
-        col = 0
-        for key, value in ammo_rec.items():
-            label = self._translate_key(key)
-            if isinstance(value, (list, dict)):
-                continue  # 列表/字典不显示在紧凑布局中
-            lbl = self.create_compact_field(label, value)
-            grid.addWidget(lbl, row, col)
-            col += 1
-            if col >= 4:
-                col = 0
-                row += 1
-        layout.addLayout(grid)
+        fields = ('Damage', 'HealthAOERadius', 'MinimalRange', 'GroundRange', 'LowAltRange',
+                  'HighAltRange', 'PenetrationAtMinRange', 'PenetrationAtGroundRange', 'SupplyCost')
+        layout.addWidget(self._create_fields_grid({k: ammo_rec[k] for k in fields if k in ammo_rec}))
 
         traj_id = ammo_rec.get("TrajectoryType")
         if traj_id is not None:
             traj_label = QLabel(f"{tr('弹道类型名称: ')}{get_trajectory_type_name(traj_id)}")
-            traj_label.setStyleSheet("color: #888888; font-size: 10px;")
+            traj_label.setProperty('orbit', 'meta')
             layout.addWidget(traj_label)
         return wrapper
 
@@ -265,9 +242,8 @@ class UnitCards:
         if not w_rec:
             return None
 
-        w_name = w_rec.get("Name") or f"Weapon ID:{weapon_id}"
-        title_widget = ClickableLabel(w_name, color="#00ffff")
-        title_widget.setToolTip(f"{tr('点击查看武器详情 (ID:')}{weapon_id})")
+        title_widget = ClickableLabel(name_of(w_rec))
+        title_widget.setToolTip(self._relation_summary(w_rec))
         title_widget.clicked.connect(
             lambda weapon_id=weapon_id: self.request_navigate.emit("Weapons", weapon_id)
         )
@@ -281,7 +257,7 @@ class UnitCards:
             ammo_records = self._get_weapon_ammo_records(weapon_id, unit_id)
             if ammo_records:
                 ammo_title = QLabel(tr("关联弹药"))
-                ammo_title.setStyleSheet("color: #ffffff; font-weight: bold; font-size: 11px; margin-top: 4px;")
+                ammo_title.setProperty('orbit', 'heading')
                 content_layout.addWidget(ammo_title)
                 for ammo_rec, blacklisted in ammo_records:
                     ammo_card = self._create_ammo_card(ammo_rec, w_rec, quantity, blacklisted)
@@ -289,22 +265,27 @@ class UnitCards:
                         content_layout.addWidget(ammo_card)
             else:
                 no_ammo = QLabel(tr("无弹药"))
-                no_ammo.setStyleSheet("color: #777777; font-style: italic; padding: 4px;")
+                no_ammo.setProperty('orbit', 'meta')
                 content_layout.addWidget(no_ammo)
             return content
 
         card = WeaponAmmoCard(title_widget, content_factory)
         self._insert_name_artwork(card.header.layout(), 1, 'weapon', w_rec)
-        card.set_info(f"x{quantity}{tr(' · 挂载来源：')}{source_label}")
+        amounts = mount_quantities(self.dm, weapon_id, unit_id)
+        info = [f'×{quantity} · {source_label}']
+        for aid, amount in amounts.items():
+            ammo = self.dm.id_maps['Ammunitions'].get(aid)
+            if ammo:
+                info.append(f'{name_of(ammo)} × {display(amount)}')
+        card.set_info("\n".join(info))
         return card
 
     def _create_ammo_card(self, ammo_rec, weapon_rec, quantity, blacklisted=False):
         if not ammo_rec:
             return None
         ammo_id = ammo_rec.get("Id")
-        ammo_name = ammo_rec.get("Name") or f"ID:{ammo_id}"
-        title_widget = ClickableLabel(ammo_name, color="#ffaa00")
-        title_widget.setToolTip(f"{tr('点击查看弹药详情 (ID:')}{ammo_id})")
+        title_widget = ClickableLabel(name_of(ammo_rec))
+        title_widget.setToolTip(self._relation_summary(ammo_rec))
         title_widget.clicked.connect(
             lambda ammo_id=ammo_id: self.request_navigate.emit("Ammunitions", ammo_id)
         )
@@ -322,14 +303,16 @@ class UnitCards:
 
             dps_label.refresh_value = refresh_value
             refresh_value(dps_label)
-            dps_label.setStyleSheet("color: #ffaa00; font-weight: bold; font-size: 11px;")
+            dps_label.setProperty('orbit', 'key')
             content_layout.insertWidget(0, dps_label)
             if blacklisted:
                 bl_label = QLabel(tr(" - 黑名单中"))
-                bl_label.setStyleSheet("color: #ff5555; font-size: 10px;")
+                bl_label.setProperty('orbit', 'key')
                 content_layout.addWidget(bl_label)
             return content
 
-        card = WeaponAmmoCard(title_widget, content_factory, title_color="#ffaa00")
+        card = WeaponAmmoCard(title_widget, content_factory)
+        metrics = readings('Ammunitions', ammo_values(ammo_rec), ammo_keys(ammo_rec))
+        card.set_info(' · '.join(f'{key} {value}' for key, value in metrics))
         self._insert_name_artwork(card.header.layout(), 1, 'ammo', ammo_rec)
         return card

@@ -11,6 +11,7 @@ from struct import Struct, unpack_from
 
 from badata.catalog.ba_icons import _addressables
 from badata.replay.replay_building_mesh import _decode_mesh, _placed_mesh, _trs
+from badata.replay.replay_scene_scripts import checked_component
 from badata.replay.replay_tree_manifests import TREE_LAYOUTS, TREE_PREFAB_DIGESTS, TREE_PREFAB_TRANSLATIONS, TREE_PROTOTYPES
 from badata.replay.replay_unit_mesh import UnitMesh
 
@@ -18,7 +19,10 @@ from badata.replay.replay_unit_mesh import UnitMesh
 _RECORD = Struct('<6f2Ii')  # position XYZ, width, height, yaw, color, lightmap color, slot
 _TREE_OFFSET = 92
 _TREE_COUNT = 434_851
-_TREE_TERRAIN_HASH = 'f677d01f5852ec0c5e925ab304544146104c774617b259d7dd7749583af1a7ef'
+_TREE_TERRAIN_HASHES = (
+    '19e49e050182b5d17dd05f8c8ab3e7a643d88004c75f4e83bf9c19e60240946c',
+    'f677d01f5852ec0c5e925ab304544146104c774617b259d7dd7749583af1a7ef',
+)
 # The typetree has m_Heightmap.m_Resolution at this offset, followed by
 # m_Levels and m_Scale. TerrainData.size uses the full horizontal span.
 _HEIGHTMAP_RESOLUTION = 50_274_348
@@ -123,8 +127,18 @@ _FACET_PROFILES = {
 
 # Related stock variants share a proxy silhouette, but use their own mesh bounds.
 _FACET_PROFILES.update({name: _FACET_PROFILES[profile] for name, profile in (
+    ('Forest_Birch_1', 'Forest_Birch_2'),
+    ('Forest_Broadleaf_1', 'Forest_Oak_3'),
+    ('Forest_Broadleaf_5', 'Forest_Oak_3'),
+    ('Forest_Brodleaf_Fall', 'Forest_Oak_3'),
     ('Forest_Oak_1', 'Forest_Oak_3'),
+    ('Forest_Spruce_2', 'Forest_Spruce_4'),
     ('Forest_Spruce_6', 'Forest_Spruce_4'),
+    ('City_Apple_Fall', 'City_Apple'),
+    ('City_Birch', 'Forest_Birch_2'),
+    ('City_Broadleaf_Naked', 'City_Maple_2'),
+    ('City_Brooadleaf_Fall', 'City_Maple_2'),
+    ('City_Maple_1', 'City_Maple_2'),
     ('Forest_Broadleaf_4_Snow', 'Forest_Oak_3'),
     ('Forest_Spruce_2_Snow', 'Forest_Spruce_4'),
     ('Forest_Spruce_3_Snow', 'Forest_Spruce_3'),
@@ -202,7 +216,7 @@ def build_faceted_tree_meshes(terrain: TreeTerrain) -> tuple[UnitMesh, ...]:
 
 def _read_tree_records(obj):
     raw = obj.get_raw_data()
-    if obj.type.name != 'TerrainData' or sha256(raw).hexdigest() != _TREE_TERRAIN_HASH:
+    if obj.type.name != 'TerrainData' or sha256(raw).hexdigest() not in _TREE_TERRAIN_HASHES:
         raise ValueError('Unverified Suwalki tree TerrainData')
     count, = unpack_from('<I', raw, _TREE_OFFSET - 4)
     if count != _TREE_COUNT:
@@ -302,6 +316,19 @@ def _read_prototype(bundle, nodes, assets, spec, *, lod_index, facet_bounds=None
     return TreePrototype(name, assets.name, prefab_id, renderer_id, mesh_id, mesh)
 
 
+def _check_tree_links(load, layout, name, links):
+    # GPUI components lack typetrees. Validate each referenced script by name
+    # and pin every byte except its build-local PathID, including slot order.
+    module = 'GPUInstancerPro.TerrainModule'
+    identities = (('GPUITerrainBuiltin', module, module), ('GPUITreeManager', module, module),
+                  ('GPUInstancerInstaller', 'MapLoadingServices.GPUIPrefabManager', 'Assembly-CSharp'))
+    scripts = load('globalgamemanagers.assets')
+    for (path_id, digest), identity in zip(links, identities, strict=True):
+        raw = checked_component(layout.objects[path_id], scripts, identity)
+        if sha256(raw[:20] + raw[28:]).hexdigest() != digest:
+            raise ValueError(f'Unverified {name} GPUI component {path_id}')
+
+
 def _read_suwalki(bundle, nodes, load, *, lod_index, faceted=False):
     scenes = load('globalgamemanagers').objects[11].parse_as_dict()['scenes']
     if scenes[23] != 'Assets/Scenes/Suwalki.unity':
@@ -322,15 +349,11 @@ def _read_suwalki(bundle, nodes, load, *, lod_index, faceted=False):
     if (child_trs != (-1003.0478515625, 65.00001525878906, -1003.65087890625, 0, 0, 0, 1, 1, 1, 1)
             or parent_trs != (0, 0, 0, 0, 0, 0, 1, 1, 1, 1)):
         raise ValueError('Unverified Suwalki tree terrain transform')
-    # These MonoBehaviours have no typetrees. Pin exact source bytes for the
-    # installer -> tree manager -> GPUI terrain -> Terrain binding.
-    for path_id, digest in (
-        (1400, 'ec6e55ab0a05bebe4c23960c07027a14213b232e0f69cf9454099cc724a1cb32'),
-        (1553, '5d17586b5e389ffd193a8c865efe3e561ddfb73dfe9ee2fb461ed8147b72f887'),
-        (1296, '5d09a23891d9d4f23cf1037fb800e95f2c02413d98d0dc67e75b68378bb1e870'),
-    ):
-        if sha256(layout.objects[path_id].get_raw_data()).hexdigest() != digest:
-            raise ValueError(f'Unverified Suwalki GPUI component {path_id}')
+    _check_tree_links(load, layout, 'Suwalki', (
+        (1296, 'da63938cf28ba3d9795815f05898ec113ede0d641400ed6ea7fd1cb05f38f766'),
+        (1553, '3b07218f0814588eb5ef649173ca89c1113d5390939af916c5461b27c01ebcee'),
+        (1400, 'f996fcf27b46ab60de56ffe3a9faae6bfae443347cb8c97159910200cf9014a4'),
+    ))
     terrain_assets = load('sharedassets23.assets')
     records, size = _read_tree_records(terrain_assets.objects[207])
     prototypes = []
@@ -390,7 +413,7 @@ def _bake_preview(terrain, rows):
 def _read_stock_layout(bundle, nodes, load, *, spec, lod_index, faceted):
     identity, origin, links, data_check, slots = spec
     name, level, terrain_id, go_id, transform_id, parent_id, data_file, data_id = identity
-    data_hash, count, dimensions = data_check
+    data_hashes, count, dimensions = data_check
     scenes = load('globalgamemanagers').objects[11].parse_as_dict()['scenes']
     if len(scenes) <= level or scenes[level] != f'Assets/Scenes/{name}.unity':
         raise ValueError(f'Unverified {name} scene index')
@@ -412,15 +435,11 @@ def _read_stock_layout(bundle, nodes, load, *, spec, lod_index, faceted):
             or parent.read().m_Father.path_id or _transform(parent.read()) != identity_trs
             or _transform(transform) != (*origin, *identity_trs[3:])):
         raise ValueError(f'Unverified {name} tree terrain transform')
-    # The typetrees for these scripts are absent. Bind the verified installer,
-    # GPUI tree manager (including ordered slots), and Terrain links by bytes.
-    for path_id, digest in links:
-        if sha256(layout.objects[path_id].get_raw_data()).hexdigest() != digest:
-            raise ValueError(f'Unverified {name} GPUI component {path_id}')
+    _check_tree_links(load, layout, name, links)
     assets = load(asset_name)
     obj = assets.objects[data_id]
     raw = obj.get_raw_data()
-    if obj.type.name != 'TerrainData' or sha256(raw).hexdigest() != data_hash:
+    if obj.type.name != 'TerrainData' or sha256(raw).hexdigest() not in data_hashes:
         raise ValueError(f'Unverified {name} tree TerrainData')
     end = _TREE_OFFSET + count * _RECORD.size
     refs = tuple((file_id, key[1]) for file_id, key in slots)
@@ -507,18 +526,12 @@ def _read_river_preview(bundle, nodes, load):
             or _transform(child_transform) != (*origin, 0, 0, 0, 1, 1, 1, 1)
             or _transform(parent.read()) != (0, 0, 0, 0, 0, 0, 1, 1, 1, 1)):
         raise ValueError('Unverified River tree terrain transform')
-    for path_id, digest in (
-        (1197, 'a967146db44375ad0487513f3e689644402527494004df3a63739f9d6469e137'),
-        (1348, '012b42c7e6b211ae4afeece4e26a036b9c3a1d6510f20c9e1dc515ff41a1a8f4'),
-        (1098, '4578297add066722848216b0aa12ca87629f738873b3749b3466c68eef46f917'),
-    ):
-        if sha256(layout.objects[path_id].get_raw_data()).hexdigest() != digest:
-            raise ValueError(f'Unverified River GPUI component {path_id}')
+    _check_tree_links(load, layout, 'River', TREE_LAYOUTS['river'][2])
     assets = load('sharedassets21.assets')
     obj = assets.objects[209]
     raw = obj.get_raw_data()
     if (obj.type.name != 'TerrainData' or sha256(raw).hexdigest()
-            != '21f32789e975a309addc289a6dff37d7d09153b4674b256d80130aa9cefd2a87'):
+            not in TREE_LAYOUTS['river'][3][0]):
         raise ValueError('Unverified River tree TerrainData')
     count, = unpack_from('<I', raw, _TREE_OFFSET - 4)
     end = _TREE_OFFSET + count * _RECORD.size

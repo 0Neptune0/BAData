@@ -1,10 +1,13 @@
 """Target controls shared by target-dependent DPS views."""
 
-from PySide6.QtCore import QSignalBlocker, Signal
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFormLayout, QWidget
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import (QBoxLayout, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QLabel,
+                               QSlider, QVBoxLayout, QWidget)
 
-from badata.battle.dps_mechanics import DpsTarget
-from badata.i18n.i18n import tr
+from badata.battle.armor_mechanics import FLOAT32_MAX, first_positive_range, penetration_at_distance
+from badata.battle.combat_mechanics import firing_cycle
+from badata.battle.dps_mechanics import DpsTarget, battle_armor_settings, dps_damage, dps_from_damage
+from badata.i18n.i18n import get_language, tr
 
 
 class DpsTargetEditor(QWidget):
@@ -14,7 +17,12 @@ class DpsTargetEditor(QWidget):
 
     def __init__(self, initial, presets, parent=None, *, infantry_presets=()):
         super().__init__(parent)
-        self._form = QFormLayout(self)
+        self._panels = QBoxLayout(QBoxLayout.LeftToRight, self)
+        self._panels.setContentsMargins(0, 0, 0, 0)
+        self._inputs = QFrame()
+        self._panels.addWidget(self._inputs, 1)
+        self._form = QFormLayout(self._inputs)
+        self._form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self._form.setContentsMargins(0, 0, 0, 0)
 
         self._kind = QComboBox()
@@ -66,6 +74,89 @@ class DpsTargetEditor(QWidget):
         self._infantry_preset.currentIndexChanged.connect(self._apply_infantry_preset)
         for field in (self._armor, self._kinetic, self._chemical, self._distance, self._cover):
             field.valueChanged.connect(lambda value, field=field: self._edit_value(field, value))
+
+    def enable_preview(self, dm, ammo_id=None):
+        """Preview a manual weapon/round pair without publishing the edited target."""
+        from badata_ui.catalog.presentation import _damage_source_text
+
+        en = get_language() == 'en'
+        self._inputs.setProperty('orbit', 'panel')
+        self._form.setContentsMargins(12, 12, 12, 12)
+        heading = QLabel('Target conditions' if en else '靶标条件')
+        heading.setProperty('orbit', 'heading')
+        self._form.insertRow(0, heading)
+        slider = QSlider(Qt.Horizontal)
+        slider.setAccessibleName(tr('距离 (m)'))
+        slider.setSingleStep(10)
+        slider.setPageStep(100)
+        slider.valueChanged.connect(self._distance.setValue)
+        self._form.addRow(slider)
+        preview = QFrame()
+        preview.setProperty('orbit', 'panel')
+        self._panels.addWidget(preview, 1)
+        layout = QVBoxLayout(preview)
+        title = QLabel('Target preview' if en else '目标预览')
+        title.setProperty('orbit', 'heading')
+        layout.addWidget(title)
+        ammo, weapon = QComboBox(), QComboBox()
+        for box, name in ((ammo, tr('弹药')), (weapon, tr('武器'))):
+            box.setAccessibleName(name)
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(20)
+            layout.addWidget(box)
+        for uid, row in dm.id_maps.get('Ammunitions', {}).items():
+            ammo.addItem(f"{row.get('HUDName') or row.get('Name') or '—'}  #{uid}", uid)
+        ammo.setCurrentIndex(max(0, ammo.findData(ammo_id)))
+        readout = QLabel()
+        details = QLabel()
+        for label, role in ((readout, 'key'), (details, 'meta')):
+            label.setProperty('orbit', role)
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.PlainText)
+            label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            layout.addWidget(label)
+        layout.addStretch()
+
+        def refresh(*_):
+            target = self.target()
+            row = dm.id_maps.get('Ammunitions', {}).get(ammo.currentData())
+            if not row:
+                readout.setText(tr('无关联弹药'))
+                slider.setEnabled(False)
+                return
+            with QSignalBlocker(slider):
+                slider.setRange(0, min(1_000_000, max(3500, round(first_positive_range(row)), round(target.distance))))
+                slider.setValue(round(target.distance))
+            damage = dps_damage(row, target, battle_armor_settings(dm))
+            gun = dm.id_maps.get('Weapons', {}).get(weapon.currentData())
+            readings = [f'{target.distance:g} m']
+            pen = penetration_at_distance(row, target.distance)
+            if not damage.out_of_range and not damage.unsupported_target and pen < FLOAT32_MAX:
+                readings.append(('Penetration' if en else '穿深') + f'  {pen:.5g} mm')
+            if gun:
+                burst, sustained = dps_from_damage(firing_cycle(gun), damage)
+                readings.extend((tr('爆发DPS') + f'  {burst:.4g}', tr('持续DPS') + f'  {sustained:.4g}'))
+            else:
+                readings.append(tr('无关联武器'))
+            readout.setText('\n'.join(readings))
+            details.setText(_damage_source_text(damage))
+
+        def choose_ammo(*_):
+            with QSignalBlocker(weapon):
+                weapon.clear()
+                if ammo.currentData() is not None:
+                    for gun in dm.get_ammunition_weapons(ammo.currentData()):
+                        if gun:
+                            weapon.addItem(f"{dm.get_name('Weapons', gun['Id'])}  #{gun['Id']}", gun['Id'])
+                weapon.setEnabled(weapon.count() > 0)
+            refresh()
+
+        ammo.currentIndexChanged.connect(choose_ammo)
+        weapon.currentIndexChanged.connect(refresh)
+        self.target_changed.connect(refresh)
+        if self.screen().availableGeometry().width() < 860:
+            self._panels.setDirection(QBoxLayout.TopToBottom)
+        choose_ammo()
 
     @staticmethod
     def _number_field():

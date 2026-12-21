@@ -3,7 +3,7 @@
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from math import isfinite
+from math import atan2, cos, isfinite, sin
 from html import escape
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
@@ -66,10 +66,15 @@ class ReplaySensorWidget(QWidget):
     unit_picked = Signal(object)
     unit_double_clicked = Signal(object)
     map_position_clicked = Signal(float, float)
+    tactical_picked = Signal(float, float)
 
     def __init__(self, parent=None, *, compact=False):
         super().__init__(parent)
+        self.unit_tooltip = None
         self._compact = compact
+        self._tactical_pick = False
+        self._tactical_lines = ()
+        self._tactical_field = QRectF()
         self.setMinimumSize(self.minimumSizeHint())
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self._map = None
@@ -146,7 +151,14 @@ class ReplaySensorWidget(QWidget):
             self._pick_press = None
             self.clear_unit_hover()
         if event.type() == QEvent.Type.ToolTip:
+            if self._tactical_pick:
+                event.ignore()
+                return True
             point = QPointF(event.pos())
+            net_id = self._unit_at(point)
+            if net_id is not None and self.unit_tooltip and (summary := self.unit_tooltip(net_id)):
+                QToolTip.showText(event.globalPos(), summary, self, msecShowTime=3000)
+                return True
             matches = [(key, candidates) for polygon, key, candidates in self._building_hits
                        if self._building_hit_field.contains(point)
                        and polygon.containsPoint(point, Qt.FillRule.OddEvenFill)]
@@ -180,13 +192,15 @@ class ReplaySensorWidget(QWidget):
         if (event.button() == Qt.LeftButton and event.buttons() == Qt.LeftButton
                 and event.modifiers() == Qt.NoModifier):
             net_id = self._unit_at(event.position())
-            if net_id is not None or (self._compact and self._bounds is not None):
+            if self._tactical_pick or net_id is not None or (self._compact and self._bounds is not None):
                 self._pick_press = event.position(), net_id
         event.accept()
 
     def mouseDoubleClickEvent(self, event):
         self._pick_press = None
         event.accept()
+        if self._tactical_pick:
+            return
         if (event.button() == Qt.LeftButton and event.buttons() == Qt.LeftButton
                 and event.modifiers() == Qt.NoModifier):
             net_id = self._unit_at(event.position())
@@ -206,12 +220,12 @@ class ReplaySensorWidget(QWidget):
         if (pressed is not None and event.button() == Qt.LeftButton and event.buttons() == Qt.NoButton
                 and event.modifiers() == Qt.NoModifier
                 and (event.position() - pressed[0]).manhattanLength() < QApplication.startDragDistance()
-                and self._unit_at(event.position()) == pressed[1]):
-            if pressed[1] is not None:
+                and (self._tactical_pick or self._unit_at(event.position()) == pressed[1])):
+            if not self._tactical_pick and pressed[1] is not None:
                 self.unit_picked.emit(pressed[1])
-            elif self._compact:
-                field = QRectF(self.rect()).adjusted(4, 4, -4, -4)
-                project = self._projection(field) if field.width() > 16 and field.height() > 16 else None
+            elif self._compact or self._tactical_pick:
+                field = self._tactical_field
+                project = self._projection(field) if field.contains(event.position()) else None
                 if project is not None:
                     area = self._bounds
                     bottom_left = project(area.x_min, area.y_min)
@@ -220,7 +234,8 @@ class ReplaySensorWidget(QWidget):
                     if QRectF(bottom_left, top_right).normalized().contains(point):
                         x = area.x_min + (point.x() - bottom_left.x()) / (top_right.x() - bottom_left.x()) * (area.x_max - area.x_min)
                         z = area.y_min + (point.y() - bottom_left.y()) / (top_right.y() - bottom_left.y()) * (area.y_max - area.y_min)
-                        self.map_position_clicked.emit(x, z)
+                        signal = self.tactical_picked if self._tactical_pick else self.map_position_clicked
+                        signal.emit(x, z)
 
     def wheelEvent(self, event):
         self.clear_unit_hover()
@@ -553,6 +568,44 @@ class ReplaySensorWidget(QWidget):
         top = margin + line * (1 + stack) + 5
         return QRectF(margin, top, width, bottom - top)
 
+    def set_tactics(self, picking, lines):
+        self._tactical_pick = picking
+        self._tactical_lines = lines
+        self._pick_press = None
+        if picking:
+            self.setCursor(Qt.CrossCursor)
+        else:
+            self.unsetCursor()
+        self.update()
+
+    def _draw_tactics(self, painter, field, project):
+        painter.save()
+        painter.setClipRect(field)
+        for line in self._tactical_lines:
+            pts = [project(x, z) for x, _, z in line['points']]
+            color = QColor(line['color'])
+            painter.setOpacity(.5 if line['grid'] else 1)
+            painter.setPen(QPen(color, 1 if self._compact or line['grid'] else 2))
+            painter.setBrush(Qt.NoBrush)
+            if line['fill']:
+                fill = QColor(color)
+                fill.setAlpha(48)
+                painter.setBrush(fill)
+                painter.drawPolygon(QPolygonF(pts))
+            elif len(pts) > 1:
+                painter.drawPolyline(QPolygonF(pts))
+            tip = pts[-1]
+            if line['arrow'] and len(pts) > 1:
+                delta = tip - pts[-2]
+                angle = atan2(delta.y(), delta.x())
+                for offset in (-.44, .44):
+                    painter.drawLine(tip, tip - QPointF(cos(angle+offset), sin(angle+offset)) * 10)
+            if line['label']:
+                painter.drawEllipse(tip, 2, 2)
+                if not self._compact:
+                    painter.drawText(tip + QPointF(4, -4), line['label'])
+        painter.restore()
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -564,12 +617,14 @@ class ReplaySensorWidget(QWidget):
         self._building_hit_field = QRectF()
         self._building_hits = ()
         self._invalidate_contact_hits()
+        self._tactical_field = QRectF()
         if field.width() <= 16 or field.height() <= 16:
             if self._compact:
                 painter.fillRect(self.rect(), _BACKGROUND)
             painter.end()
             return
         project = self._projection(field)
+        self._tactical_field = field
         projection_key = field, self._bounds, self._viewport_center
         if self._compact:
             self._paint_compact_base(painter, field, project, projection_key)
@@ -636,6 +691,8 @@ class ReplaySensorWidget(QWidget):
                 painter.fillRect(badge, _HUD)
                 painter.drawText(badge, Qt.AlignCenter, label)
             painter.restore()
+        if project is not None and self._tactical_lines:
+            self._draw_tactics(painter, field, project)
         if self._visible_contacts:
             self._paint_contacts(painter, field, project)
         elif not self._compact:

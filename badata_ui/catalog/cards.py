@@ -1,38 +1,27 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 from badata_ui.motion import FadeIn
+from badata_ui.common.widgets import CollapsibleSectionWidget
+
+
+class OrbitSection(CollapsibleSectionWidget):
+    """Keep catalog folds on the same live palette as the dossier."""
+    def __init__(self, title, content_widget, parent=None):
+        super().__init__(title, content_widget, parent)
+        for widget, role in ((self, 'panel'), (self.header, 'strip'), (self.title_label, 'heading')):
+            widget.setStyleSheet('')
+            widget.setProperty('orbit', role)
 
 
 class WeaponAmmoCard(QFrame):
     """可折叠的武器/弹药卡片，标题栏包含可点击链接和折叠按钮，内容延迟创建"""
 
-    def __init__(self, title_widget, content_factory, parent=None, title_color="#46545B"):
+    def __init__(self, title_widget, content_factory, parent=None):
         super().__init__(parent)
         self._content_factory = content_factory
         self._content_created = False
         self._expanded = False
-        self.setStyleSheet("""
-            WeaponAmmoCard {
-                background-color: #0D1215;
-                border: 1px solid #46545B;
-                border-left: 3px solid #F2A900;
-                border-radius: 2px;
-                margin: 2px;
-                padding: 0px;
-            }
-            WeaponAmmoCard QLabel {
-                color: #E8E1D2;
-                font-size: 11px;
-            }
-            WeaponAmmoCard QToolButton {
-                border: none;
-                background: transparent;
-            }
-            WeaponAmmoCard QToolButton:hover {
-                background-color: #25443F;
-                border-radius: 2px;
-            }
-        """)
+        self.setProperty("orbit", "panel")
 
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
@@ -41,7 +30,7 @@ class WeaponAmmoCard(QFrame):
         # 标题栏
         self.header = QFrame()
         self.header.setCursor(Qt.PointingHandCursor)
-        self.header.setStyleSheet("QFrame { background-color: transparent; border-bottom: 1px solid #293338; }")
+        self.header.setProperty('orbit', 'strip')
         header_layout = QHBoxLayout(self.header)
         header_layout.setContentsMargins(6, 2, 6, 2)
         header_layout.setSpacing(4)
@@ -58,14 +47,17 @@ class WeaponAmmoCard(QFrame):
         self.title_widget = title_widget
         if isinstance(title_widget, QLabel):
             title_widget.setWordWrap(True)
-            title_widget.setStyleSheet(f"color: {title_color}; font-weight: bold; font-size: 12px; letter-spacing: 1px;")
+            title_widget.setStyleSheet("")
+            title_widget.setTextFormat(Qt.PlainText)
+            title_widget.setProperty('orbit', 'recordLink')
         header_layout.addWidget(title_widget, 2)
 
         # 右侧信息标签（数量/来源）
         self.info_label = QLabel("")
         self.info_label.setWordWrap(True)
-        self.info_label.setStyleSheet("color: #87949A; font-size: 10px;")
-        header_layout.addWidget(self.info_label, 1)
+        self.info_label.setTextFormat(Qt.PlainText)
+        self.info_label.setProperty('orbit', 'meta')
+        header_layout.addWidget(self.info_label, 2)
 
         outer_layout.addWidget(self.header)
         self._title_motion = FadeIn(self.title_widget)

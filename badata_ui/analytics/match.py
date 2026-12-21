@@ -7,11 +7,13 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDoubleSpinBox, QGraphicsScene, QGraphicsView,
-    QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QTabWidget, QToolTip,
-    QCheckBox, QSpinBox, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem, QTabWidget, QToolTip,
+    QApplication, QCheckBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from badata.i18n.i18n import get_language
+from badata_ui.common.static_copy import static_text
+from badata_ui.theme import orbit_colors
 
 
 def _t(zh, en):
@@ -65,6 +67,7 @@ class _Table(QTableWidget):
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setAlternatingRowColors(True)
         self.verticalHeader().hide()
         self.verticalHeader().setDefaultSectionSize(24)
         self.horizontalHeader().setStretchLastSection(True)
@@ -92,6 +95,7 @@ class _Plot(QWidget):
         self.page = page
         self.setMinimumSize(200, 105)
         self.setMouseTracking(True)
+        self.setCursor(Qt.CrossCursor)
         self.series = []
         self.unit = None
         self.start = self.end = 0
@@ -107,12 +111,17 @@ class _Plot(QWidget):
         return round(self.start + max(0, min(1, ratio)) * (self.end - self.start))
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self.series and self.scale:
-            self.page.center.seek(self._time(event), self.unit)
+        if (event.button() == Qt.LeftButton and self.series and self.scale
+                and 62 <= event.position().x() <= self.width() - 14
+                and 24 <= event.position().y() <= self.height() - 28):
+            ms = self._time(event)
+            uid = (self.unit['id'] if self.unit and self.unit['first_ms'] <= ms <= self.unit['last_ms']
+                   else None)
+            self.page.center.seek(ms, uid)
 
     def mouseMoveEvent(self, event):
         ms = self._time(event)
-        lines = [_clock(ms)]
+        lines = [_clock(ms) + _t(' · 点击定位回放', ' · Click to seek')]
         for name, _, samples in self.series:
             if samples:
                 t, v = min(samples, key=lambda sample: abs(sample[0] - ms))
@@ -122,7 +131,9 @@ class _Plot(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        ink = self.palette().text().color()
+        colors = orbit_colors()
+        p.fillRect(self.rect(), QColor(colors['sheet']))
+        ink = QColor(colors['ink'])
         p.setPen(ink)
         if not self.series or not self.scale:
             p.drawText(self.rect(), Qt.AlignCenter, _t('无可用采样', 'No samples'))
@@ -138,7 +149,7 @@ class _Plot(QWidget):
         p.drawText(4, self.height() - 4, _clock(self.start))
         end = _clock(self.end)
         p.drawText(self.width() - p.fontMetrics().horizontalAdvance(end) - 4, self.height() - 4, end)
-        p.setPen(self.palette().mid().color())
+        p.setPen(QColor(colors['line']))
         p.drawRect(62, 24, w, h)
         for i, (name, color, samples) in enumerate(self.series):
             p.setPen(QPen(QColor(color), 2))
@@ -169,6 +180,7 @@ class _Map(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setRenderHint(QPainter.Antialiasing)
         self.zoom = 0
+        self._press = None
 
     def fit(self):
         self.zoom = 0
@@ -188,11 +200,24 @@ class _Map(QGraphicsView):
                 self.fit()
         event.accept()
 
+    def mousePressEvent(self, event):
+        self._press = event.position().toPoint() if event.button() == Qt.LeftButton else None
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        press, self._press = self._press, None
+        super().mouseReleaseEvent(event)
+        point = event.position().toPoint()
+        if (press is not None and event.button() == Qt.LeftButton
+                and (point - press).manhattanLength() < QApplication.startDragDistance()):
+            item = self.itemAt(point)
+            if item and item.data(0) is not None:
+                self.page.center.seek(item.data(0), item.data(1), position=(item.data(2), item.data(3)))
+
     def mouseDoubleClickEvent(self, event):
+        self._press = None
         item = self.itemAt(event.position().toPoint())
-        if item and item.data(0) is not None:
-            self.page.center.seek(item.data(0), item.data(1))
-        else:
+        if event.button() == Qt.LeftButton and (not item or item.data(0) is None):
             self.fit()
 
     def draw_layer(self, bounds, tracks, events, mode):
@@ -210,11 +235,13 @@ class _Map(QGraphicsView):
             c, d = sorted(round(s.value()*1000) for s in (self.page.compare_start, self.page.compare_end))
         cells = defaultdict(lambda: [0, 0, 0, None])
 
-        def mark(item, ms, uid, text):
+        def mark(item, ms, uid, x, z, text):
             item.setOpacity(opacity)
-            item.setToolTip(f'{_clock(ms)} · {text}')
+            item.setToolTip(f'{_clock(ms)} · {text}' + _t(' · 点击定位此采样', ' · Click to locate sample'))
             item.setData(0, ms)
             item.setData(1, uid)
+            item.setData(2, x)
+            item.setData(3, z)
 
         for unit, points in tracks:
             color = _color(unit.get('side'))
@@ -231,7 +258,7 @@ class _Map(QGraphicsView):
                         item = scene.addLine(prev[1].x(), prev[1].y(), x, -z, pen)
                     else:
                         item = scene.addEllipse(x-size/5, -z-size/5, size*0.4, size*0.4, pen)
-                    mark(item, ms, uid, f'#{_text(uid)} {_text(unit.get("name"))}')
+                    mark(item, ms, uid, x, z, f'#{_text(uid)} {_text(unit.get("name"))}')
                 elif mode != 3:
                     key = (min(divisions-1, int((x - bounds.left()) / size)),
                            min(divisions-1, int((-z - bounds.top()) / size)))
@@ -248,7 +275,7 @@ class _Map(QGraphicsView):
                         else:
                             cell[(BLUE, RED, OTHER).index(color)] += weight
                         if cell[3] is None or ms > cell[3][0]:
-                            cell[3] = (ms, uid)
+                            cell[3] = (ms, uid, x, z)
                     prev = (ms, pos, key)
                     continue
                 prev = (ms, pos)
@@ -257,14 +284,14 @@ class _Map(QGraphicsView):
             if x is not None and z is not None:
                 item = scene.addEllipse(x-size/3, -z-size/3, size*2/3, size*2/3,
                                         QPen(Qt.NoPen), QColor('#da982d'))
-                mark(item, event['ms'], event.get('unit'), _text(event.get('label')))
+                mark(item, event['ms'], event.get('unit'), x, z, _text(event.get('label')))
 
         def magnitude(cell):
             return abs(cell[0] - cell[1]) if mode in (4, 5) else sum(cell[:3])
 
         peak = max(map(magnitude, cells.values()), default=0) or 1
         for (i, j), cell in cells.items():
-            left, right, unknown, (ms, uid) = cell
+            left, right, unknown, (ms, uid, x, z) = cell
             delta = left - right
             if mode in (4, 5):
                 positive, negative = (BLUE, RED) if mode == 4 else ('#1fa48a', '#da982d')
@@ -282,7 +309,7 @@ class _Map(QGraphicsView):
                 detail += f' · Alpha {left:g} / Bravo {right:g}'
                 if unknown:
                     detail += f' / {_t("未知", "Unknown")} {unknown:g}'
-            mark(item, ms, uid, detail)
+            mark(item, ms, uid, x, z, detail)
         if not scene.items():
             label = scene.addSimpleText(_t('无可用坐标或采样', 'No matching spatial samples'))
             label.setBrush(self.palette().text())
@@ -308,10 +335,17 @@ class MatchPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
-        controls = QHBoxLayout()
-        layout.addLayout(controls)
+        strip = QFrame()
+        strip.setProperty('orbit', 'strip')
+        controls = QHBoxLayout(strip)
+        controls.setContentsMargins(6, 5, 6, 5)
+        layout.addWidget(strip)
         self.scope = _combo(_t('整场', 'Match'), _t('截至当前', 'To now'), _t('区间', 'Range'))
         controls.addWidget(self.scope)
+        self.player = _combo()
+        self.player.setAccessibleName(_t('筛选玩家', 'Filter by player'))
+        self.player.setMinimumContentsLength(14)
+        controls.addWidget(self.player)
         self.start, self.end = QDoubleSpinBox(), QDoubleSpinBox()
         for spin in (self.start, self.end):
             spin.setDecimals(3)
@@ -319,7 +353,13 @@ class MatchPage(QWidget):
             spin.setKeyboardTracking(False)
             controls.addWidget(spin)
         self.status = QLabel()
+        self.status.setProperty('orbit', 'mono')
+        self.status.setWordWrap(True)
         controls.addWidget(self.status, 1)
+        self.open_replay = static_text(QPushButton(autoDefault=False), ('返回回放', 'Open replay'))
+        self.open_replay.setProperty('orbit', 'primary')
+        self.open_replay.clicked.connect(lambda: self.center.seek(self.now))
+        controls.addWidget(self.open_replay)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
 
@@ -336,20 +376,42 @@ class MatchPage(QWidget):
 
         self.power, self.score = _Plot(self), _Plot(self)
         self.peaks = QLabel()
+        self.peaks.setProperty('orbit', 'key')
         self.peaks.setWordWrap(True)
-        tab(_t('总览', 'Overview'), self.power, self.score, self.peaks)
+        overview = QHBoxLayout()
+        overview.addWidget(self.peaks, 1)
+        for index, label in ((5, ('复盘事件', 'Events')), (4, ('本场地图', 'Match map'))):
+            action = static_text(QPushButton(autoDefault=False), label)
+            action.clicked.connect(lambda checked=False, page=index: self.tabs.setCurrentIndex(page))
+            overview.addWidget(action)
+        tab(_t('总览', 'Overview'), self.power, self.score, overview)
         player, side = _t('玩家', 'Player'), _t('阵营', 'Side')
         distance, cost = _t('距离', 'Distance'), _t('战报费用', 'Report cost')
         self.players = _Table(player, side, _t('采样单位', 'Sampled units'), _t('采样单位费用', 'Sampled cost'), distance,
                               _t('已记录损失', 'Recorded losses'), _t('损失费用', 'Lost cost'),
                               _t('赛后得分', 'Final points'), _t('赛后损失', 'Final losses'))
-        tab(_t('玩家对比', 'Players'), self.players)
+        tab(_t('玩家对比', 'Players'),
+            QLabel(_t('点击玩家查看单位、地图和事件。点击已记录损失查看该玩家的损失。',
+                      'Click a player to filter units, map and events. Click recorded losses to inspect losses.')),
+            self.players)
+        self.players.cellClicked.connect(self._inspect_player)
         self.units = _Table('ID', _t('单位', 'Unit'), player, side, _t('类别', 'Category'),
                             _t('首次', 'First'), _t('末次', 'Last'), _t('损失', 'Lost'), distance, cost)
         self.speed = _Plot(self)
-        tab(_t('生命周期', 'Unit history'), self.units, self.speed)
+        unit_tools = QHBoxLayout()
+        self.losses_only = QCheckBox(_t('仅本时段损失', 'Losses in range only'))
+        self.losses_only.toggled.connect(self._render)
+        unit_tools.addWidget(self.losses_only)
+        self.loss_button = QPushButton(_t('回看阵亡前 10 秒', 'Go to 10 s before loss'))
+        self.loss_button.setProperty('orbit', 'primary')
+        self.loss_button.setAutoDefault(False)
+        self.loss_button.clicked.connect(lambda: self._seek_unit(self.units.currentRow(), 7))
+        unit_tools.addWidget(self.loss_button)
+        unit_tools.addStretch()
+        tab(_t('生命周期', 'Unit history'), unit_tools, self.units, self.speed)
         self.units.itemSelectionChanged.connect(self._speed)
-        self.units.cellDoubleClicked.connect(self._seek_unit)
+        self.units.cellClicked.connect(lambda row, col: self._seek_unit(row, col) if col == 7 else None)
+        self.units.cellDoubleClicked.connect(lambda row, col: self._seek_unit(row, col) if col != 7 else None)
         self.objectives = _Table(_t('记录时间', 'Observed'), _t('目标点', 'Objective'), _t('归属', 'Owner'),
                                  _t('范围内持有时长（已闭）', 'Held in scope (closed)'))
         self.objectives.cellDoubleClicked.connect(lambda row, col: self.center.seek(self.objectives.value(row, 0)))
@@ -358,8 +420,9 @@ class MatchPage(QWidget):
         self.layer = _combo(_t('活动采样', 'Activity'), _t('同格停留秒数', 'Dwell (s)'),
                             _t('轨迹', 'Tracks'), _t('事件', 'Events'), _t('采样差：蓝−红', 'Samples: blue − red'),
                             _t('区间采样差 A−B', 'Range samples A−B'))
-        self.side, self.player, self.category, self.kind = (_combo() for _ in range(4))
-        for box in (self.layer, self.side, self.player, self.category, self.kind):
+        self.side, self.category, self.kind = (_combo() for _ in range(3))
+        self.player.currentIndexChanged.connect(self._render)
+        for box in (self.layer, self.side, self.category, self.kind):
             filters.addWidget(box, 1)
             box.currentIndexChanged.connect(self._render)
         settings = QHBoxLayout()
@@ -413,15 +476,26 @@ class MatchPage(QWidget):
         super().hideEvent(event)
 
     def refresh(self):
+        if not self.dirty and self.data is self.center.data:
+            self._tick()
+            return
         self.dirty = True
         if not self.isVisible():
             return
-        self.data = self.center.data or {}
+        self.data = self.center.data
+        self.open_replay.setEnabled(bool(self.data))
         self.now = self.center.position()
         self.roster = self.data.get('units') or []
-        self.by_id = {u['id']: u for u in self.roster if u.get('id') is not None}
+        self.by_life = {(u['id'], u['first_ms']): u for u in self.roster}
+        self.event_units = {}
+        for u in self.roster:
+            for kind, key in (('observed', 'first_ms'), ('death', 'lost_ms')):
+                if u.get(key) is not None:
+                    self.event_units[kind, u['id'], u[key]] = u
         self.names = {p['id']: f"{_text(p.get('name'))} #{p['id']}" for p in self.data.get('players') or []
                       if p.get('id') is not None}
+        self.player_ids = {name: pid for pid, name in self.names.items()}
+        self.losses_only.setChecked(False)
         self.tracks = {}
         self.timeline = sorted((r for r in self.data.get('timeline') or [] if r.get('ms') is not None),
                                key=lambda r: r['ms'])
@@ -453,7 +527,7 @@ class MatchPage(QWidget):
             spin.setMaximum(self.limit / 1000)
             spin.setValue(value / 1000)
         for box, label, rows, key in (
-            (self.player, _t('全部玩家', 'All players'), self.roster, 'player'),
+            (self.player, _t('全部玩家', 'All players'), self.data.get('players') or [], 'id'),
             (self.side, _t('全部阵营', 'All sides'), self.roster, 'side'),
             (self.category, _t('全部类别', 'All categories'), self.roster, 'category'),
             (self.kind, _t('全部事件', 'All events'), self.events, 'kind'),
@@ -461,7 +535,7 @@ class MatchPage(QWidget):
             box.clear()
             box.addItem(label)
             for value in sorted({r[key] for r in rows if r.get(key) is not None}):
-                box.addItem(self.names.get(value, value) if key == 'player' else str(value), value)
+                box.addItem(self.names[value] if box is self.player else str(value), value)
         self.dirty = False
         self._render()
 
@@ -503,6 +577,19 @@ class MatchPage(QWidget):
         return _total(hypot(x1-x0, z1-z0) if None not in (x0,z0,x1,z1) else None
                       for (_,x0,z0), (_,x1,z1) in zip(points, points[1:]))
 
+    def _inspect_player(self, row, col):
+        if col not in (0, 5, 6):
+            return
+        pid = self.player_ids.get(self.players.value(row, 0))
+        if pid is None:
+            return
+        self.player.setCurrentIndex(self.player.findData(pid))
+        self.losses_only.setChecked(col != 0)
+        self.tabs.setCurrentIndex(2)
+
+    def _event_unit(self, event):
+        return self.event_units.get((event['kind'], event.get('unit'), event['ms']), {})
+
     def _render(self):
         if self.dirty or not self.isVisible():
             return
@@ -511,6 +598,8 @@ class MatchPage(QWidget):
             spin.setVisible(self.scope.currentIndex() == 2)
         a, b = self._window()
         tab = self.tabs.currentIndex()
+        self.player.setVisible(tab in (2, 4, 5))
+        player_id = self.player.currentData()
         if tab == 0:
             rows = [r for r in self.timeline if a <= r['ms'] <= b]
             for plot, suffix, label in ((self.power, '', _t('兵力', 'Strength')),
@@ -546,7 +635,7 @@ class MatchPage(QWidget):
             kinds = defaultdict(list)
             for event in self.events:
                 ms = event['ms']
-                if a <= ms <= b:
+                if a <= ms <= b and (player_id is None or self._event_unit(event).get('player') == player_id):
                     bins[min(count - 1, (ms - a) // width)] += 1
                     kinds[event.get('kind')].append(ms)
             samples = [(a + i*width, bins[i]) for i in range(count)] if bins else []
@@ -570,13 +659,16 @@ class MatchPage(QWidget):
             tracks = ((u, self.tracks[id(u)] if mode == 5 else self._points(u)) for u in self.roster if matches(u))
             events = (e for e in self.events if a <= e['ms'] <= b
                       and (not self.kind.currentIndex() or e.get('kind') == self.kind.currentData())
-                      and matches(self.by_id.get(e.get('unit'), {})))
+                      and matches(self._event_unit(e)))
             self.map_view.draw_layer(self.bounds, tracks if mode != 3 else (), events if mode == 3 else (), mode)
             return
         visible = []
         for u in self.roster:
             start, end = u.get('first_ms'), u.get('last_ms')
             lost = u.get('lost_ms')
+            if tab == 2 and ((player_id is not None and u.get('player') != player_id)
+                             or (self.losses_only.isChecked() and not (lost is not None and a <= lost <= b))):
+                continue
             if (not self.scope.currentIndex() or (start is not None and end is not None and start <= b and end >= a)
                     or any(t is not None and a <= t <= b for t in (start, end, lost)) or self._points(u)):
                 visible.append(u)
@@ -597,32 +689,42 @@ class MatchPage(QWidget):
             for column in (7, 8):
                 self.players.setColumnHidden(column, self.scope.currentIndex() != 0)
         else:
-            selected = self._selected_unit()
+            selected = self._selected_life()
+            scroll = self.units.verticalScrollBar().value(), self.units.horizontalScrollBar().value()
             self.units.blockSignals(True)
             self.units.fill([(u.get('id'), u.get('name'), self.names.get(u.get('player'), u.get('player')),
                               u.get('side'), u.get('category'), u.get('first_ms'), u.get('last_ms'),
                               u.get('lost_ms'), self._distance(u), u.get('cost')) for u in visible], (5, 6, 7))
             if visible:
-                row = next((i for i in range(len(visible)) if self.units.value(i, 0) == selected), 0)
+                row = next((i for i in range(len(visible))
+                            if (self.units.value(i, 0), self.units.value(i, 5)) == selected), 0)
                 self.units.selectRow(row)
+                if self._selected_life() == selected:
+                    self.units.verticalScrollBar().setValue(scroll[0])
+                    self.units.horizontalScrollBar().setValue(scroll[1])
             self.units.blockSignals(False)
             self._speed()
 
-    def _selected_unit(self):
+    def _selected_life(self):
         row = self.units.currentRow()
-        return self.units.value(row, 0) if row >= 0 else None
+        return (self.units.value(row, 0), self.units.value(row, 5)) if row >= 0 else None
 
     def _seek_unit(self, row, col):
+        if row < 0:
+            return
         ms = self.units.value(row, col if col in (5, 6, 7) else 5)
-        if ms is not None:
+        if ms is not None and col == 7:
+            self.center.seek_loss(ms, self.units.value(row, 0))
+        elif ms is not None:
             self.center.seek(ms, self.units.value(row, 0))
 
     def _speed(self):
-        uid = self._selected_unit()
+        life = self.by_life.get(self._selected_life())
+        self.loss_button.setEnabled(life is not None and life.get('lost_ms') is not None)
         samples = []
-        if uid in self.by_id:
-            points = self._points(self.by_id[uid])
+        if life is not None:
+            points = self._points(life)
             for (t,x,z), (s,y,w) in zip(points, points[1:]):
                 speed = None if s <= t or None in (x,z,y,w) else hypot(y-x, w-z)*1000/(s-t)
                 samples.append((s, speed))
-        self.speed.display([(_t('速度 · 坐标单位/秒', 'Speed · units/s'), BLUE, samples)], *self._window(), uid)
+        self.speed.display([(_t('速度 · 坐标单位/秒', 'Speed · units/s'), BLUE, samples)], *self._window(), life)

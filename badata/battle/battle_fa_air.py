@@ -1,7 +1,8 @@
-"""Freedom Arrow 0.9.12 air mechanics for BAData's fictional-game simulation.
+"""Freedom Arrow air mechanics for BAData's fictional-game simulation.
 
-Stun tiers and missile chance/reroll arithmetic were read from the installed
-managed runtime (AirStun and MissileHitChance). Native ECS timing, flare
+The stun tiers, target gate and timing match the managed AirStun methods in
+0.9.14 build 532 and 0.9.12. Missile chance/reroll arithmetic was read from
+0.9.12's MissileHitChance. Native ECS timing, flare
 dispersion/activation, and interceptor guidance are deliberately not modeled
 here; the event loop supplies those inputs or approximates them explicitly.
 """

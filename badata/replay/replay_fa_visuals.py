@@ -188,6 +188,15 @@ def _native_part(handler, transform):
     return _convert(baked)
 
 
+def native_bundle_path(root, address):
+    if not re.fullmatch(r'FA/(?:PLA2?|USRU2?)/[a-zA-Z0-9_-]{1,128}', address):
+        raise ValueError('Invalid FA native address')
+    _, group, name = address.split('/')
+    prefix = 'fa_' + group.lower()
+    relative = f'Native/{group}/{prefix}_assets_{prefix}_{name.lower()}.bundle'
+    return _regular_file(root, relative, 512 * 1024 * 1024)
+
+
 def _native_mesh(root, address, cancelled):
     import UnityPy
     import numpy as np
@@ -195,13 +204,9 @@ def _native_mesh(root, address, cancelled):
     from badata.replay.replay_prefab_rest import _local, _component, _trs
     from badata.replay.replay_unit_mesh import merge_unit_meshes
 
-    if not re.fullmatch(r'FA/(?:PLA2?|USRU2?)/[a-zA-Z0-9_-]{1,128}', address):
-        raise ValueError('Invalid FA native address')
+    path = native_bundle_path(root, address)
     _, group, name = address.split('/')
     prefix = 'fa_' + group.lower()
-    relative = f'Native/{group}/{prefix}_assets_{prefix}_{name.lower()}.bundle'
-    # Native bundles include textures and all LODs, unlike individual .fam meshes.
-    path = _regular_file(root, relative, 512 * 1024 * 1024)
     expected = f'assets/fa/{group}/{prefix}_{name}.prefab'.lower()
     env = UnityPy.load(str(path))
     prefab, = [ref for key, ref in env.container.items() if key.lower() == expected]

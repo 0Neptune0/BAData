@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
                                QGridLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QListWidget, QPushButton, QVBoxLayout)
 
+from badata.i18n.display_formats import replay_time
 from badata.i18n.i18n import tr
 
 
@@ -27,9 +28,7 @@ def _valid_ms(value):
 
 
 def _clock(ms):
-    minutes, rest = divmod(ms, 60000)
-    seconds, millis = divmod(rest, 1000)
-    return f'{minutes:02d}:{seconds:02d}.{millis:03d}'
+    return replay_time(ms)
 
 
 def _payload(value):
@@ -118,6 +117,7 @@ class ReplayReview(QGroupBox):
         if embedded:
             layout.setContentsMargins(0, 0, 0, 0)
         self.bookmarks = QListWidget(self)
+        self.bookmarks.setAlternatingRowColors(True)
         if not embedded:
             self.bookmarks.setMaximumHeight(110)
         self.bookmarks.itemActivated.connect(lambda _: self._jump())
@@ -125,8 +125,10 @@ class ReplayReview(QGroupBox):
         bookmark_tools = QGridLayout() if embedded else QHBoxLayout()
         layout.addLayout(bookmark_tools)
         self._add_button = self._button(bookmark_tools, '添加书签', self.add_bookmark)
+        self._add_button.setProperty('orbit', 'primary')
         self._jump_button = self._button(bookmark_tools, '跳到书签', self._jump)
         self._drop_button = self._button(bookmark_tools, '移除书签', self._drop_bookmark)
+        self._drop_button.setProperty('orbit', 'plain')
         self._back_button = self._button(bookmark_tools, '返回跳转前', self._back)
         self._copy_button = self._button(bookmark_tools, '复制当前引用', self._copy)
         camera_tools = QGridLayout() if embedded else QHBoxLayout()
@@ -140,6 +142,7 @@ class ReplayReview(QGroupBox):
         self._preset_apply = self._button(preset_tools, '应用视图预设', lambda: self._apply_state(1))
         self._builtin_apply = self._button(preset_tools, '内置显示预设', self._apply_builtin)
         self.status = QLabel(self)
+        self.status.setProperty('orbit', 'meta')
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -187,6 +190,27 @@ class ReplayReview(QGroupBox):
             self._citation = ()
         self._actual = actual
         self._sync_actions()
+
+    def remember_position(self, end_ms):
+        """Persist an applied cursor on exit, keeping the previous one on a fresh open."""
+        if not self.can_add_bookmark or not self._actual or self._actual == self._saved_position:
+            return
+        replay = self._replay
+        position = self._actual if self._actual < end_ms else None
+
+        def update(data):
+            entry = self._entry(data, replay)
+            if position is None:
+                entry.pop('resume_ms', None)
+            else:
+                entry['resume_ms'] = position
+
+        if (position is not None or self._saved_position is not None) and self._change(update):
+            self._saved_position = position
+
+    @property
+    def saved_position(self):
+        return self._saved_position
 
     def set_citation_context(self, *, unit=None, event=None):
         """Set context for the current position; call after set_position()."""
@@ -250,11 +274,16 @@ class ReplayReview(QGroupBox):
     def _reload(self):
         self.bookmarks.clear()
         self._markers.clear()
+        self._saved_position = None
         markers = []
         if self._replay is not None and self._store is not None:
             try:
                 duplicates = {}
-                for row in self._entry(self._store.load(), self._replay)['bookmarks']:
+                entry = self._entry(self._store.load(), self._replay)
+                saved = entry.get('resume_ms')
+                if _valid_ms(saved):
+                    self._saved_position = saved
+                for row in entry['bookmarks']:
                     if (not isinstance(row, dict) or not _valid_ms(row.get('target_ms'))
                             or not isinstance(row.get('name'), str)):
                         continue

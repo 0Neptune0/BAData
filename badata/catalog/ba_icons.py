@@ -19,6 +19,7 @@ _ADDRESSABLES = Path('StreamingAssets', 'aa')
 _ASSET_ROOT = 'assets/resources_moved/images/'
 _BALTIC = 'dlc_2_baltic_assets'
 _DEFENCE = 'dlc_3_defenceforce_assets'
+_WAR_ON_AIR = 'dlc_4_waronair_assets'
 # Unity asset paths, not filenames: the same names also occur under outline/.
 _GROUPS = {
     'label': ('unitlabels', 'labels/icons/', 'labels/dlc3/'),
@@ -29,6 +30,7 @@ _GROUPS = {
 _BUNDLE_FOLDERS = {base: (folder,) for base, folder, _ in _GROUPS.values()}
 _BUNDLE_FOLDERS[_BALTIC] = tuple(folder for _, folder, _ in _GROUPS.values())
 _BUNDLE_FOLDERS[_DEFENCE] = tuple(folder for _, _, folder in _GROUPS.values())
+_BUNDLE_FOLDERS[_WAR_ON_AIR] = ('labels/dlc4/', 'unitportraits/dlc4/')
 _BUNDLE_NAME = re.compile(rb'(?:' + b'|'.join(name.encode('ascii') for name in _BUNDLE_FOLDERS)
                           + rb')_assets_all_[0-9a-f]{32}\.bundle')
 _RECORD_FIELDS = {
@@ -49,7 +51,7 @@ def _references(kind, record):
             continue
         if group != 'portrait' and len(parts) != 1:
             continue
-        yield group, value + '.png'
+        yield group, value + '.png', record[field]
 
 
 def _vdf_pairs(path, key):
@@ -110,7 +112,9 @@ def _addressables(game_path):
 
 class _SpriteBundle:
     def __init__(self, path, prefixes):
-        from UnityPy.environment import Environment
+        # Map workers also import the package first. Importing its environment
+        # submodule first can invert the two module locks during a cold start.
+        from UnityPy import Environment
         from UnityPy.files import SerializedFile
         from UnityPy.streams import EndianBinaryReader
 
@@ -178,11 +182,14 @@ class IconResolver:
     folder, or its data.unity3d file. If absent, detect the Steam installation.
     Construction does no I/O; use from one worker at a time. A resolver keeps
     only the supported artwork bundle readers and a fixed-size PNG/miss LRU.
-    Restart or recreate it after installing or updating the game.
+    With an active mod_dir, verified Freedom Arrow artwork can override
+    a matching row and field. Recreate the resolver when the catalog changes.
     """
 
-    def __init__(self, game_path=None):
+    def __init__(self, game_path=None, *, mod_dir=None):
         self._game_path = game_path
+        self._mod_dir = mod_dir
+        self._mod_icons = None
         self._sources = {}
         self._cache = OrderedDict()
         self._cache_bytes = 0
@@ -196,6 +203,7 @@ class IconResolver:
             if source is not None:
                 source.close()
         self._sources.clear()
+        self._mod_icons = None
         self._cache.clear()
         self._cache_bytes = 0
         self._catalog = self._directory = None
@@ -234,8 +242,45 @@ class IconResolver:
                 _LOG.debug('Cannot decode local Broken Arrow artwork %s', key, exc_info=True)
         return None
 
+    def _remember(self, key, data):
+        self._cache[key] = data
+        self._cache_bytes += len(data or b'')
+        while len(self._cache) > _CACHE_ENTRIES or self._cache_bytes > _CACHE_BYTES:
+            _, discarded = self._cache.popitem(last=False)
+            self._cache_bytes -= len(discarded or b'')
+
+    def _mod_png(self, group, uid, value):
+        if not self._mod_dir or type(uid) is not int or uid <= 0:
+            return None
+        try:
+            from badata.replay.replay_fa_artwork import _asset_key, catalog_icons
+        except ImportError:
+            return None
+        if not (key := _asset_key(value)):
+            return None
+        if self._mod_icons is None:
+            try:
+                self._mod_icons = catalog_icons(self._mod_dir)
+            except (OSError, ValueError, TypeError, RuntimeError, MemoryError, ImportError):
+                _LOG.debug('Cannot verify local Freedom Arrow artwork', exc_info=True)
+                self._mod_icons = {}
+        source = self._mod_icons.get((group, uid, key))
+        if source is None:
+            return None
+        if source in self._cache:
+            self._cache.move_to_end(source)
+            return self._cache[source]
+        try:
+            data = source.png()
+        except (OSError, ValueError, RuntimeError):
+            data = None
+        self._remember(source, data)
+        return data
+
     def png(self, kind, record):
-        for group, name in _references(kind, record):
+        for group, name, value in _references(kind, record):
+            if data := self._mod_png(group, record.get('Id'), value):
+                return data
             cache_key = (group, name)
             if cache_key in self._cache:
                 self._cache.move_to_end(cache_key)
@@ -243,6 +288,10 @@ class IconResolver:
             else:
                 base, folder, defence_folder = _GROUPS[group]
                 sources = ((base, folder), (_BALTIC, folder), (_DEFENCE, defence_folder))
+                if group == 'label' and name.startswith('dlc4_'):
+                    sources += ((_WAR_ON_AIR, 'labels/dlc4/'),)
+                elif group == 'portrait' and name.startswith('dlc4/'):
+                    sources += ((_WAR_ON_AIR, 'unitportraits/'),)
                 data = None
                 # Some game HUD entries ship only the outline variant; prefer
                 # the ordinary sprite from any supported bundle when it exists.
@@ -253,11 +302,7 @@ class IconResolver:
                             break
                     if data is not None:
                         break
-                self._cache[cache_key] = data
-                self._cache_bytes += len(data or b'')
-                while len(self._cache) > _CACHE_ENTRIES or self._cache_bytes > _CACHE_BYTES:
-                    _, discarded = self._cache.popitem(last=False)
-                    self._cache_bytes -= len(discarded or b'')
+                self._remember(cache_key, data)
             if data is not None:
                 return data
         return None

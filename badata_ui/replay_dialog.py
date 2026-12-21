@@ -2,7 +2,7 @@
 
 from bisect import bisect_right
 from collections import Counter
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from math import ceil, dist, floor, isfinite
 from time import perf_counter
 import hashlib
@@ -21,11 +21,17 @@ from PySide6.QtWidgets import (
 )
 
 from badata.catalog.ba_icons import _addressables
+from badata.core.freedom_arrow import (FA_0914_VERSION, FA_0914_BUILD,
+                                       FA_0914_RUNTIME_SHA256, matches_fa_0914_database)
+from badata.i18n.display_formats import replay_time
 from badata.i18n.i18n import get_language, tr
+from badata_ui.chart_toolbar import chart_tool_row
 from badata_ui.common.base_page import BasePage
 from badata_ui.common.static_copy import combo_captions, header_captions, tab_captions
 from badata_ui.replay_bridge import ReplayState
 from .replay_controls import ReplayControlsMixin, ReplayViewport
+from .replay_battle_strip import _t
+from .replay_tactics import ReplayTactics
 from .replay_events import ReplayEventBrowser, build_event_index
 from .replay_inspector import ReplaySearchUnit, ReplayUnitSearch
 from .replay_review import ReplayReview, replay_identity
@@ -33,6 +39,7 @@ from badata.replay.source_identity import (
     CONFIRMED_AMMO_DATABASE as _CONFIRMED_AMMO_DATABASE,
     CONFIRMED_AMMO_REPLAY as _CONFIRMED_AMMO_REPLAY,
     CONFIRMED_AMMO_TABLES as _CONFIRMED_AMMO_TABLES,
+    confirmed_stock_resource_dir,
 )
 from badata.replay.replay_reader import ReplayError, read_playback
 from badata.replay.replay_scene import ScenePlayback, SceneUnit, measure_scene
@@ -164,9 +171,7 @@ def _timeline_target(value, slider_end, duration):
 
 
 def format_time(ms):
-    minutes, rest = divmod(ms, 60_000)
-    seconds, millis = divmod(rest, 1000)
-    return f'{minutes:02d}:{seconds:02d}.{millis:03d}'
+    return replay_time(ms)
 
 
 class _TimelineSlider(QSlider):
@@ -314,6 +319,11 @@ _CONFIRMED_CONFIGURATION_NAMES = {
 }
 
 
+def _shell_parameters(rows):
+    return {row['Id']: {'TrajectoryType': row['TrajectoryType'], 'MuzzleVelocity': row.get('MuzzleVelocity')}
+            for row in rows if type(row.get('Id')) is int and type(row.get('TrajectoryType')) is int}
+
+
 def _confirmed_ammo_tables(resource_dir):
     from badata.data.data_manager import FILE_NAMES
     from badata.data.data_snapshot import read_database_snapshot
@@ -348,6 +358,22 @@ def _suwalki_garrison_placements(static_groups):
         rows.setdefault(tuple(pose), []).append(i)
     return ({keys[0]: rows[pose][0] for pose, keys in poses.items()
              if len(keys) == 1 and len(rows.get(pose, ())) == 1}, anchors)
+
+
+def _fa_visual_stock_tables(resource_dir, catalog):
+    """Resolve model donors without authorizing the stock replay ammo path."""
+    if catalog.version != FA_0914_VERSION:
+        return _confirmed_ammo_tables(resource_dir)
+    from badata.data.data_manager import FILE_NAMES
+    from badata.data.data_snapshot import read_database_snapshot
+
+    try:
+        _, base, manifest = read_database_snapshot(resource_dir, FILE_NAMES)
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+    if matches_fa_0914_database(manifest) and catalog.stock_tables == base:
+        return catalog.stock_tables
+    return None
 
 
 def _fa_stock_visual_aliases(aliases, fa_tables, stock_tables, indexes):
@@ -686,6 +712,13 @@ def _build_stock_spotting(resource_dir, streams, history, coverage, sides, scene
     return timeline
 
 
+_FA_SPOTTING_RELEASES = {
+    '0.9.12': (None, 'bcf7f8efd09e269d43b863f6a11bf85debe491f0584bb9fb94746727d53fe151'),
+    '0.9.13': (512, '26748db8102c031349f88c6fa89bb27c9ca231d0f6cd68883c9d42a7c136ae1f'),
+    FA_0914_VERSION: (FA_0914_BUILD, FA_0914_RUNTIME_SHA256),
+}
+
+
 def _build_fa_catalog_spotting(catalog, resource_dir, streams, history, coverage, sides, scene, *,
                                cancelled, diagnostics, checkpoint_joins):
     """Screen catalog candidates in all directions; never reconstruct FA contacts."""
@@ -712,17 +745,27 @@ def _build_fa_catalog_spotting(catalog, resource_dir, streams, history, coverage
     package = _manifest_json(_regular_file(root, _PACKAGE, _PACKAGE_LIMIT), _PACKAGE_LIMIT)
     hashes = package.get('sha256')
     version = getattr(catalog, 'version', '0.9.12')
-    quiet_rule = version == '0.9.13'
-    if (version not in ('0.9.12', '0.9.13') or package.get('label') != f'Freedom Arrow {version}'
-            or type(package.get('build')) is not int or (quiet_rule and package['build'] != 512)
+    if version not in _FA_SPOTTING_RELEASES:
+        return None
+    build, expected_runtime = _FA_SPOTTING_RELEASES[version]
+    quiet_rule = version in ('0.9.13', FA_0914_VERSION)
+    if (package.get('label') != f'Freedom Arrow {version}'
+            or type(package.get('build')) is not int or (build is not None and package['build'] != build)
             or package['build'] <= 0 or not isinstance(hashes, dict)):
         return None
     _, runtime_digest = _verified_file(root, hashes, _RUNTIME, _RUNTIME_LIMIT)
-    expected_runtime = ('26748db8102c031349f88c6fa89bb27c9ca231d0f6cd68883c9d42a7c136ae1f' if quiet_rule else
-                        'bcf7f8efd09e269d43b863f6a11bf85debe491f0584bb9fb94746727d53fe151')
     if runtime_digest != expected_runtime:
         return None
     cap_path, cap_digest = _verified_file(root, hashes, 'UserData/FreedomArrow/spotting-caps.json', 65536)
+    if version == FA_0914_VERSION:
+        if cap_digest != 'b2fb6b9e665ffb4965a9c4db05b2b208e93582702c88f67cf51768ba43e28850':
+            return None
+        channel_path, digest = _verified_file(root, hashes, 'UserData/FreedomArrow/channel.json', 65536)
+        channel = _manifest_json(channel_path, 65536, digest)
+        if (channel.get('package_version') != version or channel.get('channel') != 'live'
+                or channel.get('spotting') != 'vanilla'):
+            return None
+        diagnostics.update(fa_build=build, fa_spotting='vanilla', fa_candidate_only=True)
     cap_rows = _manifest_json(cap_path, 65536, cap_digest).get('OpticsGroundCaps')
     if not isinstance(cap_rows, dict) or not cap_rows:
         return None
@@ -745,6 +788,11 @@ def _build_fa_catalog_spotting(catalog, resource_dir, streams, history, coverage
         if filename == 'units.json' or relative in hashes or path.exists() or path.is_symlink():
             _verified_file(root, hashes, relative, 8 * 1024 * 1024)
     _, base, manifest = read_database_snapshot(resource_dir, FILE_NAMES)
+    verified_database = (matches_fa_0914_database(manifest) if version == FA_0914_VERSION
+                         else manifest.get('raw_sha256') == _CONFIRMED_AMMO_DATABASE)
+    if version == FA_0914_VERSION and not verified_database:
+        diagnostics['error'] = 'FA 0.9.14 base database mismatch'
+        return None
     tables = apply_mod_tables(base, mod_root)
     needed = ('Units', 'Sensors', 'SensorUnits', 'Modifications', 'Options', 'UnitAbilities', 'Abilities')
     if any(name not in tables or tables[name] != catalog.tables.get(name) for name in needed):
@@ -780,7 +828,7 @@ def _build_fa_catalog_spotting(catalog, resource_dir, streams, history, coverage
 
     exposure = None
     diagnostics['fa_exposure'] = 'unverified'
-    if (quiet_rule or package['build'] == 499) and manifest.get('raw_sha256') == _CONFIRMED_AMMO_DATABASE:
+    if (quiet_rule or package['build'] == 499) and verified_database:
         from badata.replay.replay_spotting_exposure import build_exposure_model
         try:
             detection_path, detection_hash = _verified_file(
@@ -798,8 +846,8 @@ def _build_fa_catalog_spotting(catalog, resource_dir, streams, history, coverage
                         'WeaponAmmunitions', 'SquadMembers', 'SquadWeapons')
             if any(name not in tables or tables[name] != catalog.tables.get(name) for name in required):
                 raise ValueError('FA weapon catalog mismatch')
-            # The audited FA hook changes the cap, not the native 1 s / 0.15 decay.
-            # The verified build uses the same floor in and out of buildings.
+            # FA writes the cap and both penalties. The native second-grid
+            # decay and the replay timing of a spot remain model assumptions.
             spotted = detection['SpottedPenalty']
             if spotted != detection['SpottedPenaltyBuildings']:
                 raise ValueError('Unsupported FA spotted penalty split')
@@ -909,7 +957,7 @@ def _build_fa_catalog_spotting(catalog, resource_dir, streams, history, coverage
             distance = dist(a, b)
             # The verified FA hook exempts aircraft by class.
             cap = ground_caps.get(observer.optics[0], 0.)
-            if quiet_rule and target.target_band == 'ground' and distance > 1.5 * observer.optics[0]:
+            if version == '0.9.13' and target.target_band == 'ground' and distance > 1.5 * observer.optics[0]:
                 return None
             if target.unit_type not in (8, 16) and 0 < cap < distance:
                 return None
@@ -932,6 +980,231 @@ def _build_fa_catalog_spotting(catalog, resource_dir, streams, history, coverage
                                       max_gap_ms=1500, cancelled=cancelled, diagnostics=diagnostics)
     diagnostics['status'] = 'catalog_candidate' if timeline is not None else 'timeline_unavailable'
     return timeline
+
+
+@dataclass(frozen=True)
+class StaticScene:
+    terrain: tuple = ()
+    forest_visibility: bytes | tuple | None = ()
+    vegetation_layer: object = None
+    instance_groups: tuple = ((),) * 8
+    intact_buildings: tuple | None = None
+    construction: tuple = (None, None)
+    panel_d3: tuple | None = None
+    panel_d2: tuple = ()
+    cyrillic_remnants: tuple = ()
+    garrison_placements: tuple | None = None
+    warnings: tuple = ()
+
+
+def read_static_scene(scene, ground, tiles, *, cancelled, merged_buildings=None, replay=False, progress=None) -> StaticScene:
+    """Collect the same registered surfaces and intact buildings for both 3D viewers."""
+    if merged_buildings is None:
+        merged_buildings = _MergedBuildingCache()
+    terrain = tuple(ground)
+    vegetation_layer = panel_d3 = None
+    forest_visibility = panel_d2 = ()
+    warnings, cyrillic_remnants = [], []
+    construction = [None, None]
+    instance_groups = ((),) * 8
+    intact_loaders = {'frontiers': ('Frontiers', read_frontiers_building_instances),
+                      'dam': ('Dam', read_dam_building_instances),
+                      'airbase': ('Airbase', read_airbase_building_instances),
+                      'ruda': ('Ruda', read_ruda_building_instances),
+                      'ignalina powerplant': ('Ignalina Powerplant', read_ignalina_powerplant_building_instances),
+                      'kaliningrad': ('Kaliningrad', read_kaliningrad_building_instances),
+                      'narva': ('Narva', read_narva_building_instances),
+                      'oil refinery': ('Oil refinery', read_oil_refinery_building_instances)}
+    intact_buildings = None
+    garrison_placements = None
+    try:
+        key = (scene or '').casefold()
+        if progress:
+            progress('forest', 0, 0)
+        ground_cover = _suwalki_ground_cover(key, ground)
+        if ground and len(ground) == len(tiles):
+            try:
+                forest_visibility = read_forest_visibility(scene, cancelled=cancelled)
+            except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                    TypeError, OverflowError, EOFError, StructError, MemoryError) as exc:
+                warnings.append(tr('本机林地视野影响区不可用：{exc}').format(exc=exc))
+            if cancelled():
+                raise InterruptedError
+        if terrain:
+            if progress:
+                progress('roads', 0, 0)
+            try:
+                scenery_errors = []
+                clip_options = {'suwalki_land_clip': ground_cover} if ground_cover is not None else {}
+                terrain += tuple((mesh.vertices, mesh.indices, mesh.bounds, surface)
+                                 for mesh, surface in read_stock_scenery(
+                                     scene, on_error=scenery_errors.append, **clip_options))
+                if scenery_errors:
+                    warnings.extend(
+                        tr('部分本机场景网格不可用：{detail}').format(detail=detail) for detail in scenery_errors)
+                elif ground_cover is not None:
+                    from .replay_suwalki_surface import cut_suwalki_airport_overlap
+                    terrain = cut_suwalki_airport_overlap(terrain)
+            except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError, TypeError,
+                    EOFError, StructError) as exc:
+                warnings.append(tr('本机场景网格不可用：{exc}').format(exc=exc))
+            if cancelled():
+                raise InterruptedError
+            if ground_cover is not None or (key == 'river' and len(ground) == 9):
+                try:
+                    if key == 'river':
+                        report = read_stock_river_water_diagnostic()
+                        surfaces = (report.draw_input,) if report is not None else ()
+                    else:
+                        surfaces = read_stock_water_draw_inputs(scene)
+                    terrain += tuple((*water_geometry(surface), 'nominalWater') for surface in surfaces)
+                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                        TypeError, OverflowError, EOFError, StructError) as exc:
+                    warnings.append(tr('本机静态水面网格不可用：{exc}').format(exc=exc))
+            if ground and len(ground) == len(tiles):
+                if progress:
+                    progress('vegetation', 0, 0)
+                try:
+                    vegetation_layer = read_vegetation_layer(
+                        scene, ground=tiles, faceted=True,
+                        cancelled=cancelled, prepack=True, progress=progress)
+                except InterruptedError:
+                    raise
+                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                        TypeError, OverflowError, EOFError, StructError, MemoryError) as exc:
+                    warnings.append(tr('本机可漫游植被不可用：{exc}').format(exc=exc))
+                if cancelled():
+                    raise InterruptedError
+                if vegetation_layer is None and (ground_cover is not None or (key == 'river' and len(ground) == 9)):
+                    try:
+                        vegetation = (read_stock_river_vegetation_preview() if key == 'river'
+                                      else read_stock_vegetation_preview(scene))
+                        if vegetation is not None:
+                            terrain += ((vegetation.vertices, vegetation.indices, vegetation.bounds,
+                                         'vegetationPreview'),)
+                    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                            TypeError, OverflowError, EOFError, StructError) as exc:
+                        warnings.append(tr('本机局部植被网格不可用：{exc}').format(exc=exc))
+            if key == 'suwalki':
+                layers = (('塔台', read_air_control_tower_preview),
+                          ('农场建筑', read_suwalki_farm_layer),
+                          ('大型农场建筑 LOD1', read_suwalki_large_barn_layer),
+                          ('机场及工业建筑', read_suwalki_service_building_layer),
+                          ('商业建筑', read_suwalki_commercial_layer))
+                instances = (('城区砖楼', read_suwalki_brick_instances),
+                             ('城区板楼', read_suwalki_panel_instances),
+                             ('VApp 建筑', read_suwalki_vapp_instances),
+                             ('VOO 建筑', read_suwalki_voo_instances),
+                             ('VBig 建筑', read_suwalki_vbig_instances),
+                             ('商业枢纽', read_suwalki_commercial_hub_instances),
+                             ('补充建筑', read_suwalki_additional_building_instances),
+                             ('其余建筑', read_suwalki_remaining_building_instances))
+                batches = len(layers) + len(instances) + 1  # Includes the intact construction site.
+                for index, (label, loader) in enumerate(layers):
+                    if cancelled():
+                        raise InterruptedError
+                    if progress:
+                        progress('buildings', index, batches)
+                    try:
+                        layer = merged_buildings.load(loader)
+                        if layer is not None:
+                            entry = layer.vertices, layer.indices, layer.bounds, 'buildingPreview'
+                            draw = getattr(layer, 'draw_mesh', None)
+                            ranges = getattr(layer, 'draw_ranges', None)
+                            if draw is not None or ranges is not None:
+                                entry += (draw, ranges, getattr(layer, 'pick_ranges', None))
+                            terrain += (entry,)
+                        else:
+                            warnings.append(tr('缺少本机{label}静态模型。').format(label=tr(label)))
+                    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                            TypeError, EOFError, StructError, StopIteration) as exc:
+                        warnings.append(tr('本机{label}静态模型不可用：{exc}').format(label=tr(label), exc=exc))
+                groups = []
+                for index, (label, loader) in enumerate(instances, len(layers)):
+                    if cancelled():
+                        raise InterruptedError
+                    if progress:
+                        progress('buildings', index, batches)
+                    group = ()
+                    try:
+                        group = loader() or ()
+                        if not group:
+                            warnings.append(tr('缺少本机{label}静态模型。').format(label=tr(label)))
+                    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                            TypeError, EOFError, StructError, StopIteration) as exc:
+                        warnings.append(tr('本机{label}静态模型不可用：{exc}').format(label=tr(label), exc=exc))
+                    groups.append(group)
+                instance_groups = tuple(groups)
+                if replay and instance_groups[1]:
+                    try:
+                        panel_d3 = read_city_panel_d3_instance()
+                    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                            TypeError, EOFError, StructError, StopIteration) as exc:
+                        warnings.append(tr('本机板楼 D3 模型不可用：{exc}').format(exc=exc))
+                    try:
+                        panel_d2 = read_city_panel_d2_instances() or ()
+                    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                            TypeError, EOFError, StructError, StopIteration) as exc:
+                        warnings.append(tr('本机板楼 D2 模型不可用：{exc}').format(exc=exc))
+                    try:
+                        panel_1_d2 = read_city_panel_1_d2_instance()
+                        if panel_1_d2 is not None:
+                            panel_d2 += (panel_1_d2,)
+                    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                            TypeError, EOFError, StructError, StopIteration) as exc:
+                        warnings.append(tr('本机一型板楼 D2 模型不可用：{exc}').format(exc=exc))
+                    for slot in (1, 2):
+                        try:
+                            row = read_cyrillic_panel_remnant_instance(slot=slot)
+                            if row is not None:
+                                cyrillic_remnants.append((slot, row))
+                        except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                                TypeError, EOFError, StructError, StopIteration) as exc:
+                            warnings.append(tr('本机前缀板楼 D{variant} 模型不可用：{exc}').format(variant=slot + 1, exc=exc))
+                if progress:
+                    progress('buildings', batches - 1, batches)
+                for damaged in ((False, True) if replay else (False,)):
+                    try:
+                        construction[damaged] = read_construction_2_preview(damaged=damaged)
+                    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                            TypeError, EOFError, StructError, StopIteration) as exc:
+                        form = 'D3' if damaged else '完好'
+                        warnings.append(tr('本机施工建筑{form}模型不可用：{exc}').format(form=tr(form), exc=exc))
+                if progress:
+                    progress('buildings', batches, batches)
+                if replay:
+                    try:
+                        static_groups = (*instance_groups[:2],
+                                         (construction[0][1:],) if construction[0] is not None else (),
+                                         *instance_groups[2:])
+                        garrison_placements = _suwalki_garrison_placements(static_groups)
+                    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                            TypeError, EOFError, StructError) as exc:
+                        warnings.append(tr('本机驻军建筑定位不可用：{exc}').format(exc=exc))
+            if cancelled():
+                raise InterruptedError
+            registration = intact_loaders.get(key)
+            if progress and key != 'suwalki':
+                progress('buildings', 0, 0)
+            if registration is not None or key in ADDITIONAL_BUILDING_MAPS:
+                label = registration[0] if registration is not None else scene
+                try:
+                    instances, skipped = (registration[1](ground) if registration is not None
+                                          else read_additional_building_instances(key, ground))
+                    intact_buildings = label, instances, skipped
+                    if not instances:
+                        warnings.append(tr('缺少本机 {label} 建筑模型。').format(label=label))
+                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
+                        TypeError, EOFError, StructError, StopIteration) as exc:
+                    warnings.append(tr('本机 {label} 建筑模型不可用：{exc}').format(label=label, exc=exc))
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError, TypeError,
+            EOFError, StructError) as exc:
+        warnings.append(tr('本机 3D 资源读取失败：{exc}').format(exc=exc))
+    return StaticScene(terrain, forest_visibility, vegetation_layer, instance_groups, intact_buildings,
+                       tuple(construction), panel_d3, panel_d2, tuple(cyrillic_remnants),
+                       garrison_placements, tuple(warnings))
 
 
 class _LoadReplay(QRunnable):
@@ -1010,8 +1283,20 @@ class _LoadReplay(QRunnable):
                 data, self.mod_catalog, self.replay_stock_tables, self.mod_paths)
             replay_catalog, display_catalog = compatibility.exact, compatibility.display
             catalog_args = {'replay_catalog': replay_catalog} if replay_catalog is not None else {}
+            stock_tables = None
+            if (replay_confirmed and self.ammo_resource_dir is not None
+                    and data.freedom_match is None and not data.has_freedom_sidecar):
+                self.ammo_resource_dir = confirmed_stock_resource_dir(self.ammo_resource_dir)
+                stock_tables = _confirmed_ammo_tables(self.ammo_resource_dir)
+                # No data from the active generation may stand in for a missing pinned row.
+                catalog_args['confirmed_stock'] = stock_tables or {}
+                self.projectile_ammunition = (stock_tables or {}).get('Ammunitions', ())
+                self.shell_ammunition = _shell_parameters(self.projectile_ammunition)
+                self.unit_categories = {row['Id']: row['CategoryType'] for row in (stock_tables or {}).get('Units', ())
+                                        if type(row.get('Id')) is int and type(row.get('CategoryType')) is int}
             if compatibility.replay and replay_catalog is None:
                 catalog_args['fa_display_note'] = compatibility.summary(get_language() == 'en')
+                catalog_args['excluded_fa_ids'] = compatibility.excluded_ids
             mark('archive')
             self.result.progress.emit('scene', -1)
             bounds = None
@@ -1057,16 +1342,20 @@ class _LoadReplay(QRunnable):
             publish('base', data=data, streams=streams, bounds=bounds, scene_error=scene_error, stock_map=stock_map,
                     **catalog_args)
             observed_ids = None
-            if replay_catalog is not None and streams is not None and not self.cancel.is_set():
+            if display_catalog is not None and streams is not None and not self.cancel.is_set():
                 try:
-                    from badata.replay.replay_fa_artwork import read_fa_artwork
+                    from badata.replay.replay_fa_artwork import borrowed_icons, read_fa_artwork
                     observed_ids = set(iter_replay_unit_ids(streams))
                     if self.cancel.is_set():
                         return
-                    artwork = read_fa_artwork(replay_catalog, observed_ids)
+                    artwork = read_fa_artwork(display_catalog, observed_ids)
                 except (OSError, ValueError, RuntimeError, ImportError):
                     artwork = {}
-                if artwork:
+                if artwork and replay_catalog is None:
+                    icons = borrowed_icons(display_catalog, observed_ids, artwork)
+                    catalog_args['borrowed_artwork'] = icons
+                    publish('borrowed_artwork', icons=icons)
+                elif artwork:
                     catalog_args['replay_artwork'] = artwork
                     publish('artwork', artwork=artwork)
             if self.cancel.is_set():
@@ -1079,26 +1368,12 @@ class _LoadReplay(QRunnable):
                 except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError, TypeError,
                         EOFError, StructError) as exc:
                     data = replace(data, warnings=(*data.warnings, tr('本机建筑叠层不可用：{exc}').format(exc=exc)))
-            terrain, meshes, brick_instances, panel_instances, panel_d3, panel_d2 = (), {}, (), (), None, ()
-            cyrillic_remnants = []
-            construction = [None, None]
-            vapp_instances = voo_instances = vbig_instances = hub_instances = extra_instances = remaining_instances = ()
+            scenery = StaticScene()
+            terrain, meshes = (), {}
             skipped_ground = 0
-            vegetation_layer = None
-            forest_visibility = ()
             shell_ground = []
             infantry_ids = frozenset()
-            stock_tables = None
-            intact_loaders = {'frontiers': ('Frontiers', read_frontiers_building_instances),
-                              'dam': ('Dam', read_dam_building_instances),
-                              'airbase': ('Airbase', read_airbase_building_instances),
-                              'ruda': ('Ruda', read_ruda_building_instances),
-                              'ignalina powerplant': ('Ignalina Powerplant', read_ignalina_powerplant_building_instances),
-                              'kaliningrad': ('Kaliningrad', read_kaliningrad_building_instances),
-                              'narva': ('Narva', read_narva_building_instances),
-                              'oil refinery': ('Oil refinery', read_oil_refinery_building_instances)}
-            intact_buildings = None
-            garrison_placements = None
+            intact_buildings = garrison_placements = None
             if streams is not None:
                 ground, tiles = [], ()
                 try:
@@ -1120,12 +1395,10 @@ class _LoadReplay(QRunnable):
                     return
                 mark('terrain')
                 publish('terrain', assets3d=(terrain, {}), shell_ground=tuple(shell_ground))
-                if replay_confirmed and self.ammo_resource_dir is not None:
-                    stock_tables = _confirmed_ammo_tables(self.ammo_resource_dir)
-                    if stock_tables is not None:
-                        unit_counts = Counter(row['Id'] for row in stock_tables['Units'])
-                        infantry_ids = frozenset(row['Id'] for row in stock_tables['Units']
-                                                 if row['Type'] == 2 and unit_counts[row['Id']] == 1)
+                if stock_tables is not None:
+                    unit_counts = Counter(row['Id'] for row in stock_tables['Units'])
+                    infantry_ids = frozenset(row['Id'] for row in stock_tables['Units']
+                                             if row['Type'] == 2 and unit_counts[row['Id']] == 1)
                 if display_catalog is not None:
                     rows = display_catalog.tables['Units']
                     counts = Counter(row['Id'] for row in rows)
@@ -1163,7 +1436,7 @@ class _LoadReplay(QRunnable):
                     aliases = stock_body_aliases(keys, display_catalog, excluded=visuals.declared_ids)
                     if aliases and self.ammo_resource_dir is not None:
                         if fa_visual_stock_tables is None:
-                            fa_visual_stock_tables = _confirmed_ammo_tables(self.ammo_resource_dir) or {}
+                            fa_visual_stock_tables = _fa_visual_stock_tables(self.ammo_resource_dir, display_catalog) or {}
                         if fa_visual_stock_tables:
                             visual_aliases = _fa_stock_visual_aliases(aliases, display_catalog.tables,
                                                                       fa_visual_stock_tables, fa_visual_indexes)
@@ -1178,7 +1451,8 @@ class _LoadReplay(QRunnable):
                     meshes = read_stock_unit_meshes(set(body_aliases.values()), on_error=errors.append,
                                                    prefer_low_lod=True, cancelled=self.cancel.is_set)
                     result.update((uid, meshes[alias]) for uid, alias in body_aliases.items() if alias in meshes)
-                    eligible = (keys & STOCK_ARTWORK_MODEL_KEYS.keys()) - visuals.declared_ids - result.keys()
+                    eligible = ((keys & STOCK_ARTWORK_MODEL_KEYS.keys()) - visuals.declared_ids
+                                - result.keys() - compatibility.excluded_ids)
                     if eligible:
                         matched_rows = [row for row in display_catalog.tables['Units'] if row['Id'] in eligible]
                         counts = Counter(row['Id'] for row in matched_rows)
@@ -1247,162 +1521,15 @@ class _LoadReplay(QRunnable):
                 if meshes:
                     publish('models', assets3d=(terrain, dict(meshes)), infantry_ids=infantry_ids)
                 try:
-                    key = (data.map_scene or '').casefold()
-                    ground_cover = _suwalki_ground_cover(key, ground)
-                    if shell_ground and len(shell_ground) == len(tiles):
-                        try:
-                            forest_visibility = read_forest_visibility(data.map_scene, cancelled=self.cancel.is_set)
-                        except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                TypeError, OverflowError, EOFError, StructError, MemoryError) as exc:
-                            data = replace(data, warnings=(*data.warnings, tr('本机林地视野影响区不可用：{exc}').format(exc=exc)))
-                        if self.cancel.is_set():
-                            return
-                    if terrain:
-                        try:
-                            scenery_errors = []
-                            clip_options = {'suwalki_land_clip': ground_cover} if ground_cover is not None else {}
-                            terrain += tuple((mesh.vertices, mesh.indices, mesh.bounds, surface)
-                                             for mesh, surface in read_stock_scenery(data.map_scene,
-                                                                                   on_error=scenery_errors.append, **clip_options))
-                            if scenery_errors:
-                                data = replace(data, warnings=(*data.warnings, *(
-                                    tr('部分本机场景网格不可用：{detail}').format(detail=detail) for detail in scenery_errors)))
-                            elif ground_cover is not None:
-                                from .replay_suwalki_surface import cut_suwalki_airport_overlap
-                                terrain = cut_suwalki_airport_overlap(terrain)
-                        except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError, TypeError,
-                                EOFError, StructError) as exc:
-                            data = replace(data, warnings=(*data.warnings, tr('本机场景网格不可用：{exc}').format(exc=exc)))
-                        if ground_cover is not None or (key == 'river' and len(ground) == 9):
-                            try:
-                                if key == 'river':
-                                    report = read_stock_river_water_diagnostic()
-                                    surfaces = (report.draw_input,) if report is not None else ()
-                                else:
-                                    surfaces = read_stock_water_draw_inputs(data.map_scene)
-                                terrain += tuple((*water_geometry(surface), 'nominalWater') for surface in surfaces)
-                            except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                    TypeError, OverflowError, EOFError, StructError) as exc:
-                                data = replace(data, warnings=(*data.warnings, tr('本机静态水面网格不可用：{exc}').format(exc=exc)))
-                        if shell_ground and len(shell_ground) == len(tiles):
-                            try:
-                                vegetation_layer = read_vegetation_layer(
-                                    data.map_scene, ground=tiles, faceted=True,
-                                    cancelled=self.cancel.is_set, prepack=True)
-                            except InterruptedError:
-                                return
-                            except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                    TypeError, OverflowError, EOFError, StructError, MemoryError) as exc:
-                                data = replace(data, warnings=(*data.warnings, tr('本机可漫游植被不可用：{exc}').format(exc=exc)))
-                            if self.cancel.is_set():
-                                return
-                            if vegetation_layer is None and (ground_cover is not None or (key == 'river' and len(ground) == 9)):
-                                try:
-                                    vegetation = (read_stock_river_vegetation_preview() if key == 'river'
-                                                  else read_stock_vegetation_preview(data.map_scene))
-                                    if vegetation is not None:
-                                        terrain += ((vegetation.vertices, vegetation.indices, vegetation.bounds,
-                                                     'vegetationPreview'),)
-                                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                        TypeError, OverflowError, EOFError, StructError) as exc:
-                                    data = replace(data, warnings=(*data.warnings, tr('本机局部植被网格不可用：{exc}').format(exc=exc)))
-                        if key == 'suwalki':
-                            for label, loader in (('塔台', read_air_control_tower_preview),
-                                                  ('农场建筑', read_suwalki_farm_layer),
-                                                  ('大型农场建筑 LOD1', read_suwalki_large_barn_layer),
-                                                  ('机场及工业建筑', read_suwalki_service_building_layer),
-                                                  ('商业建筑', read_suwalki_commercial_layer)):
-                                try:
-                                    layer = self.merged_buildings.load(loader)
-                                    if layer is not None:
-                                        entry = layer.vertices, layer.indices, layer.bounds, 'buildingPreview'
-                                        draw = getattr(layer, 'draw_mesh', None)
-                                        ranges = getattr(layer, 'draw_ranges', None)
-                                        if draw is not None or ranges is not None:
-                                            entry += (draw, ranges, getattr(layer, 'pick_ranges', None))
-                                        terrain += (entry,)
-                                    else:
-                                        data = replace(data, warnings=(*data.warnings, tr('缺少本机{label}静态模型。').format(label=tr(label))))
-                                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                        TypeError, EOFError, StructError, StopIteration) as exc:
-                                    data = replace(data, warnings=(*data.warnings, tr('本机{label}静态模型不可用：{exc}').format(label=tr(label), exc=exc)))
-                            instance_groups = []
-                            for label, loader in (('城区砖楼', read_suwalki_brick_instances),
-                                                  ('城区板楼', read_suwalki_panel_instances),
-                                                   ('VApp 建筑', read_suwalki_vapp_instances),
-                                                   ('VOO 建筑', read_suwalki_voo_instances),
-                                                   ('VBig 建筑', read_suwalki_vbig_instances),
-                                                   ('商业枢纽', read_suwalki_commercial_hub_instances),
-                                                   ('补充建筑', read_suwalki_additional_building_instances),
-                                                   ('其余建筑', read_suwalki_remaining_building_instances)):
-                                group = ()
-                                try:
-                                    group = loader() or ()
-                                    if not group:
-                                        data = replace(data, warnings=(*data.warnings, tr('缺少本机{label}静态模型。').format(label=tr(label))))
-                                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                        TypeError, EOFError, StructError, StopIteration) as exc:
-                                    data = replace(data, warnings=(*data.warnings, tr('本机{label}静态模型不可用：{exc}').format(label=tr(label), exc=exc)))
-                                instance_groups.append(group)
-                            brick_instances, panel_instances, vapp_instances, voo_instances, vbig_instances, hub_instances, extra_instances, remaining_instances = instance_groups
-                            if panel_instances:
-                                try:
-                                    panel_d3 = read_city_panel_d3_instance()
-                                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                        TypeError, EOFError, StructError, StopIteration) as exc:
-                                    data = replace(data, warnings=(*data.warnings, tr('本机板楼 D3 模型不可用：{exc}').format(exc=exc)))
-                                try:
-                                    panel_d2 = read_city_panel_d2_instances() or ()
-                                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                        TypeError, EOFError, StructError, StopIteration) as exc:
-                                    data = replace(data, warnings=(*data.warnings, tr('本机板楼 D2 模型不可用：{exc}').format(exc=exc)))
-                                try:
-                                    panel_1_d2 = read_city_panel_1_d2_instance()
-                                    if panel_1_d2 is not None:
-                                        panel_d2 += (panel_1_d2,)
-                                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                        TypeError, EOFError, StructError, StopIteration) as exc:
-                                    data = replace(data, warnings=(*data.warnings, tr('本机一型板楼 D2 模型不可用：{exc}').format(exc=exc)))
-                                for slot in (1, 2):
-                                    try:
-                                        row = read_cyrillic_panel_remnant_instance(slot=slot)
-                                        if row is not None:
-                                            cyrillic_remnants.append((slot, row))
-                                    except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                            TypeError, EOFError, StructError, StopIteration) as exc:
-                                        data = replace(data, warnings=(*data.warnings, tr('本机前缀板楼 D{variant} 模型不可用：{exc}').format(variant=slot + 1, exc=exc)))
-                            for damaged in (False, True):
-                                try:
-                                    construction[damaged] = read_construction_2_preview(damaged=damaged)
-                                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                        TypeError, EOFError, StructError, StopIteration) as exc:
-                                    form = 'D3' if damaged else '完好'
-                                    data = replace(data, warnings=(*data.warnings, tr('本机施工建筑{form}模型不可用：{exc}').format(form=tr(form), exc=exc)))
-                            try:
-                                static_groups = (*instance_groups[:2],
-                                                 (construction[0][1:],) if construction[0] is not None else (),
-                                                 *instance_groups[2:])
-                                garrison_placements = _suwalki_garrison_placements(static_groups)
-                            except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                    TypeError, EOFError, StructError) as exc:
-                                data = replace(data, warnings=(*data.warnings, tr('本机驻军建筑定位不可用：{exc}').format(exc=exc)))
-                        registration = intact_loaders.get(key)
-                        if registration is not None or key in ADDITIONAL_BUILDING_MAPS:
-                            label = registration[0] if registration is not None else data.map_scene
-                            try:
-                                instances, skipped = (registration[1](ground) if registration is not None
-                                                      else read_additional_building_instances(key, ground))
-                                intact_buildings = label, instances, skipped
-                                if not instances:
-                                    data = replace(data, warnings=(*data.warnings, tr('缺少本机 {label} 建筑模型。').format(label=label)))
-                            except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError,
-                                    TypeError, EOFError, StructError, StopIteration) as exc:
-                                data = replace(data, warnings=(*data.warnings, tr('本机 {label} 建筑模型不可用：{exc}').format(label=label, exc=exc)))
+                    scenery = read_static_scene(data.map_scene, ground, tiles, cancelled=self.cancel.is_set,
+                                                merged_buildings=self.merged_buildings, replay=True)
                 except InterruptedError:
                     return
-                except (OSError, ValueError, ImportError, RuntimeError, LookupError, AttributeError, TypeError,
-                        EOFError, StructError) as exc:
-                    data = replace(data, warnings=(*data.warnings, tr('本机 3D 资源读取失败：{exc}').format(exc=exc)))
+                if scenery.warnings:
+                    data = replace(data, warnings=(*data.warnings, *scenery.warnings))
+                terrain = scenery.terrain
+                garrison_placements = scenery.garrison_placements
+                intact_buildings = scenery.intact_buildings
                 if data.freedom_match is not None and garrison_placements is None and not self.cancel.is_set():
                     try:
                         # Resolve only the exact building IDs recorded by the replay.
@@ -1435,6 +1562,11 @@ class _LoadReplay(QRunnable):
                     data = replace(data, warnings=(*data.warnings, *(
                         tr('部分本机单位模型不可用：{detail}').format(detail=detail)
                         for detail in dict.fromkeys((*preview_mesh_errors, *mesh_errors)))))
+            forest_visibility, vegetation_layer = scenery.forest_visibility, scenery.vegetation_layer
+            (brick_instances, panel_instances, vapp_instances, voo_instances, vbig_instances,
+             hub_instances, extra_instances, remaining_instances) = scenery.instance_groups
+            panel_d3, panel_d2 = scenery.panel_d3, scenery.panel_d2
+            construction, cyrillic_remnants = scenery.construction, scenery.cyrillic_remnants
             projectile_models, projectile_ammo_keys = {}, {}
             if streams is not None and terrain and self.projectile_ammunition:
                 from badata.replay.replay_projectile_models import projectile_model_keys, read_stock_projectile_models
@@ -1593,7 +1725,7 @@ class _LoadReplay(QRunnable):
             spotting_diagnostics = {'status': 'replay_unverified', 'source': 'unverified'}
             spotting_checkpoint_lives = {}
             fa_candidate = (data.freedom_match is not None and replay_catalog is not None
-                            and replay_catalog.version in ('0.9.12', '0.9.13') and replay_catalog.root is not None)
+                            and replay_catalog.version in _FA_SPOTTING_RELEASES and replay_catalog.root is not None)
             if data.freedom_match is not None:
                 spotting_diagnostics.update(status='unsupported_inputs' if fa_candidate else 'freedom_unsupported',
                                             source='freedom')
@@ -1745,6 +1877,7 @@ class _ReplayViewport(QWidget):
 
 class _ReplayView(ReplayControlsMixin):
     catalog_requested = Signal(str, object)
+    replay_opened = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent if isinstance(self, QDialog) else None)
@@ -1754,6 +1887,8 @@ class _ReplayView(ReplayControlsMixin):
         self._data = None
         self._replay_catalog = None
         self._replay_records = None
+        self._borrowed_artwork = {}
+        self._excluded_fa_ids = frozenset()
         self._scene_runtime_error = None
         self._player_sides = {}
         self._player_names = {}
@@ -1781,8 +1916,19 @@ class _ReplayView(ReplayControlsMixin):
         self._initial_folder = (Path.home() / 'AppData/LocalLow/SteelBalalaikaStudio/BrokenArrow/Downloads/Replays')
 
         layout = QVBoxLayout(self)
+        layout.setSpacing(5)
         header = QHBoxLayout()
+        code = QLabel('08   /   REPLAY')
+        code.setProperty('orbit', 'mono')
+        header.addWidget(code)
+        self.title = QLabel(tr('未加载回放'))
+        self.title.setProperty('orbit', 'heading')
+        self.title.setTextFormat(Qt.PlainText)
+        self.title.setWordWrap(True)
+        self.title.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        header.addWidget(self.title, 1)
         self.open_button = QPushButton(tr('打开回放…'))
+        self.open_button.setProperty('orbit', 'primary')
         self.open_button.clicked.connect(self._choose_file)
         self.open_button.setAutoDefault(False)
         header.addWidget(self.open_button)
@@ -1793,37 +1939,53 @@ class _ReplayView(ReplayControlsMixin):
         analytics.setAutoDefault(False)
         analytics.clicked.connect(self._open_analytics)
         header.addWidget(analytics)
-        self.title = QLabel(tr('未加载回放'))
-        self.title.setTextFormat(Qt.PlainText)
-        self.title.setWordWrap(True)
-        header.addWidget(self.title, 1)
+        self._return_to_analysis = False
+        self._pending_camera = None
+        self._resume_ms = None
+        self._resume_button = QPushButton(autoDefault=False)
+        self._resume_button.clicked.connect(self._resume_review)
+        self._resume_button.hide()
+        header.addWidget(self._resume_button)
+        layout.addLayout(header)
+        display_row, display_actions = chart_tool_row()
+        layout.addWidget(display_row)
         self._layout_mode = QComboBox()
         self._layout_mode.setAccessibleName(tr('回放工作区布局'))
         self._layout_mode.addItems((tr('回放工作区：标准'), tr('回放工作区：沉浸'), tr('回放工作区：分析')))
         self._layout_mode.activated.connect(self._apply_review_layout)
-        header.addWidget(self._layout_mode)
+        display_actions.addWidget(self._layout_mode)
         self._freedom_button = QPushButton(tr('Freedom Arrow 部署记录'), autoDefault=False)
         self._freedom_button.clicked.connect(self._show_freedom_deployment)
         self._freedom_button.hide()
-        header.addWidget(self._freedom_button)
-        layout.addLayout(header)
+        display_actions.addWidget(self._freedom_button)
         self.status = QLabel(tr('选择本地 .replay.zip 文件。不会启动游戏或连接服务器。'))
+        self.status.setProperty('orbit', 'meta')
         self.status.setTextFormat(Qt.PlainText)
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         status_row = QHBoxLayout()
         status_row.addWidget(self.status, 1)
+        self._loss_context = None
+        self._loss_analysis = QPushButton(autoDefault=False)
+        self._loss_analysis.hide()
+        self._loss_analysis.clicked.connect(lambda: self._show_engagement(loss=True))
+        status_row.addWidget(self._loss_analysis)
         self.load_progress = QProgressBar()
         self.load_progress.setFixedHeight(self.status.sizeHint().height())
         self.load_progress.setMaximumWidth(140)
         self.load_progress.hide()
         status_row.addWidget(self.load_progress)
+        self.health_button = QPushButton(_t('加载详情', 'Load details'), autoDefault=False)
+        self.health_button.setProperty('orbit', 'plain')
+        self.health_button.setMenu(QMenu(self.health_button))
+        self.health_button.menu().aboutToShow.connect(self._populate_health_menu)
+        status_row.addWidget(self.health_button)
         layout.addLayout(status_row)
         self._failed_replay_path = self._loading_replay_path = None
         self.retry_button = QPushButton(tr('重试'))
         self.retry_button.setAutoDefault(False)
         self.retry_button.clicked.connect(self._retry_replay_load)
         self.retry_button.hide()
-        header.insertWidget(1, self.retry_button)
+        header.insertWidget(header.indexOf(self.open_button) + 1, self.retry_button)
         self.setTabOrder(self.open_button, self.retry_button)
         self._review_widths = {}
         self._moving_review_panel = False
@@ -1836,6 +1998,7 @@ class _ReplayView(ReplayControlsMixin):
         self._split.addWidget(self._viewport_host)
         self._split.setCollapsible(0, False)
         self.sensor = ReplaySensorWidget(self._viewport_host)
+        self.sensor.setFocusPolicy(Qt.StrongFocus)
         self.sensor.unit_picked.connect(self._on_map_unit_picked)
         self.sensor.unit_double_clicked.connect(self._on_map_unit_double_clicked)
         self._viewport.addWidget(self.sensor, 1)
@@ -1865,6 +2028,9 @@ class _ReplayView(ReplayControlsMixin):
         self._configuration_details_cache = {}
         self._firing_index_error = ''
         self._review_tabs = QTabWidget(self)
+        self._review_tabs.setDocumentMode(True)
+        self._review_tabs.setUsesScrollButtons(True)
+        self._review_tabs.tabBar().setExpanding(True)
         self._unit_search = QWidget(self._review_tabs)
         self._review_tabs.addTab(self._unit_search, tr('单位'))
         self._event_tab = QWidget(self._review_tabs)
@@ -1890,7 +2056,7 @@ class _ReplayView(ReplayControlsMixin):
         self._unit_detail_button.setChecked(True)
         self._unit_detail_button.setAutoDefault(False)
         self._unit_detail_button.toggled.connect(self._toggle_review_drawer)
-        header.addWidget(self._unit_detail_button)
+        display_actions.addWidget(self._unit_detail_button)
         self._unit_card = ReplayUnitCard()
         self._unit_representative_label = QLabel(tr('班组代表模型（静态）'), self._unit_card)
         self._unit_representative_label.setObjectName('replayInfantryRepresentativeLabel')
@@ -1898,6 +2064,8 @@ class _ReplayView(ReplayControlsMixin):
         self._unit_representative_label.hide()
         self._unit_card.set_context_widget(self._unit_representative_label)
         self._unit_card.catalog_requested.connect(self._request_catalog_record)
+        self._unit_card.analysis_requested.connect(self._transfer_selected_unit)
+        self.sensor.unit_tooltip = self.minimap.unit_tooltip = self._unit_tooltip
         # The docked card's size hint must not prevent reaching the detach threshold.
         policy = self._unit_card.sizePolicy()
         policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
@@ -1918,6 +2086,9 @@ class _ReplayView(ReplayControlsMixin):
         self._split.setStretchFactor(0, 1)
         self._split.setSizes((720, 320))
         self._unit_card.hide()
+        self._tactics = ReplayTactics(self)
+        status_row.addWidget(self._tactics.toggle)
+        layout.addWidget(self._tactics)
         layout.addWidget(self._split, 1)
         self.sensor.setMinimumSize(0, 0)
         self.sensor.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
@@ -1960,8 +2131,7 @@ class _ReplayView(ReplayControlsMixin):
         display_action.setDefaultWidget(display_panel)
         display_menu.addAction(display_action)
         self._view3d_options.hide()
-        header.addWidget(self._view3d_options)
-        display_actions = header
+        display_actions.addWidget(self._view3d_options)
         self.reset_camera_button = QPushButton(tr('回到全图'))
         self.reset_camera_button.setToolTip(tr('重置 3D 镜头，不改变当前回放位置。三维视口获得焦点时也可按 Home。'))
         self.reset_camera_button.clicked.connect(self._reset_3d_camera)
@@ -2062,6 +2232,9 @@ class _ReplayView(ReplayControlsMixin):
 
     def retranslate_ui(self):
         self.setWindowTitle(tr('断箭回放'))
+        self._battle_strip.retranslate()
+        self._tactics.retranslate()
+        self.health_button.setText(_t('加载详情', 'Load details'))
         for button, key in (
             (self.open_button, '打开回放…'), (self.retry_button, '重试'), (self.analytics_button, '数据分析'),
             (self._freedom_button, 'Freedom Arrow 部署记录'), (self._unit_detail_button, '复盘侧栏'),
@@ -2076,6 +2249,7 @@ class _ReplayView(ReplayControlsMixin):
             (self.nominal_water_button, '静态水面'), (self.shot_preview_button, '推算飞行（瞄准位置）'),
         ):
             button.setText(tr(key))
+        self._update_analysis_actions()
         self._layout_mode.setAccessibleName(tr('回放工作区布局'))
         combo_captions(self._layout_mode, ('回放工作区：标准', '回放工作区：沉浸', '回放工作区：分析'))
         combo_captions(self._thumbnail_mode, ('全部缩略图', '仅选中与跟随', '关闭缩略图'))
@@ -2127,7 +2301,9 @@ class _ReplayView(ReplayControlsMixin):
                 self.status.setText(tr('选择本地 .replay.zip 文件。不会启动游戏或连接服务器。'))
 
     def _set_replay_tab_order(self):
-        widgets = [self.open_button, self.retry_button, self._unit_detail_button, self._view3d_options]
+        widgets = [self.open_button, self.retry_button, self._unit_detail_button, self._view3d_options,
+                   self._tactics.toggle, self._tactics.tools, self._tactics.apply, self._tactics.grid,
+                   self._tactics.elevation, self._tactics.undo, self._tactics.clear, self.sensor]
         if self._view3d is not None:
             widgets.append(self._view3d)
         widgets.extend((self.slider, self.previous, self.play, self.following, self.speed, self.add_bookmark_button))
@@ -2198,6 +2374,55 @@ class _ReplayView(ReplayControlsMixin):
         if self._failed_replay_path is not None:
             self.open_replay(self._failed_replay_path)
 
+    def _populate_health_menu(self):
+        menu = self.health_button.menu()
+        menu.clear()
+        busy = self._loader is not None
+        pending = self._initial_replay_pending()
+        lines = [self.status.text()]
+        if self._failed_replay_path is not None:
+            lines.append(_t('最近一次加载失败', 'Latest load failed'))
+        if self._data is not None and not pending:
+            stages = (
+                (_t('时间轴', 'Timeline'), self._end > 0, False),
+                (_t('单位位置', 'Unit positions'), self._scene is not None and self._scene_bounds is not None, False),
+                (_t('地形', 'Terrain'), self._map_geometry_counts[0] and not self._replay_3d_failed, busy),
+                (_t('事件', 'Events'), self._event_browser._index is not None, busy),
+                (_t('单位历史', 'Unit history'), self._unit_history_index is not None, busy),
+                (_t('侦察估算', 'Spotting estimates'), self._spotting is not None, busy),
+            )
+            for name, ready, waiting in stages:
+                state = (_t('可用', 'Ready') if ready else _t('准备中', 'Pending') if waiting
+                         else _t('不可用', 'Unavailable'))
+                lines.append(f'{name} · {state}')
+        for line in lines:
+            menu.addAction(line[:100].replace('&', '&&')).setEnabled(False)
+        menu.addSeparator()
+        if busy:
+            menu.addAction(_t('停止加载', 'Stop loading'), self._cancel_replay_load)
+        else:
+            path = self._failed_replay_path or self._analytics_path
+            if path:
+                menu.addAction(_t('重新加载回放与资源', 'Reload replay and assets'), lambda: self.open_replay(path))
+        if not pending and self._data is not None and self._end:
+            menu.addAction(_t('转到时间轴', 'Focus timeline'), lambda: self.slider.setFocus(Qt.OtherFocusReason))
+        settings = getattr(self._app_host, 'open_settings', None)
+        if settings is not None:
+            menu.addAction(_t('打开资源路径设置', 'Open resource settings'), settings)
+        details = [self.status.toolTip(), self.retry_button.toolTip(), self._viewport_status.toolTip()]
+        if self._data is not None:
+            details.extend((self._scene_warnings, self._firing_index_error, self._spotting_diagnostics.get('status'),
+                            self._spotting_diagnostics.get('error')))
+            if self._spotting_diagnostics.get('fa_build') == FA_0914_BUILD:
+                details.append(_t('FA 0.9.14 · 侦察仅作候选推演，无法确认实际发现或模组规则是否生效。',
+                                  'FA 0.9.14 · Candidate estimates only. Actual detections and active hooks are unverified.'))
+                if self._spotting_diagnostics.get('fa_quiet_ms'):
+                    details.append(_t('未观察到开火或停火满 10 秒时，估算已发现惩罚为 1.2。发射记录可能不全。',
+                                      'Estimated spotted penalty 1.2 before any recorded shot or after 10 s of silence. Shots may be missing.'))
+                details.extend(self._spotting_diagnostics.get(key) for key in ('fa_heli_optics_error', 'fa_exposure_error'))
+        report = '\n'.join(dict.fromkeys(filter(None, (*lines, *details))))
+        menu.addAction(_t('复制诊断信息', 'Copy diagnostics'), lambda: QApplication.clipboard().setText(report))
+
     def _open_analytics(self):
         analyze = getattr(self._app_host, 'analyze_replay', None)
         if analyze is not None:
@@ -2205,6 +2430,29 @@ class _ReplayView(ReplayControlsMixin):
         # Only the standalone adapter needs a concrete dialog factory.
         from .analytics.center import show_center
         return show_center(self._app_host or self, self)
+
+    def _update_analysis_actions(self):
+        self._loss_analysis.setVisible(self._loss_context is not None)
+        if self._loss_context is not None:
+            self._loss_analysis.setText(_t('交战分析 ', 'Engagement ') + format_time(self._loss_context[1]))
+        self.analytics_button.setText(_t('← 返回分析', '← Back to analysis')
+                                      if self._return_to_analysis else tr('数据分析'))
+        self._resume_button.setVisible(self._resume_ms is not None)
+        if self._resume_ms is not None:
+            self._resume_button.setText(_t('续看 ', 'Resume ') + format_time(self._resume_ms))
+
+    def _resume_review(self):
+        target = self._resume_ms
+        if target is None:
+            return
+
+        def done(actual):
+            if actual is not None:
+                self._resume_ms = None
+                self._update_analysis_actions()
+
+        if not self.seek_navigation(target, on_done=done):
+            self._show_seek_result(target, None)
 
     def replay_state(self) -> ReplayState:
         return ReplayState(self._analytics_path, self._analytics_digest, self._position, self._end,
@@ -2240,16 +2488,41 @@ class _ReplayView(ReplayControlsMixin):
         return AuditSnapshot.from_replay(self)
 
     def focus_replay_unit(self, unit):
-        if self._located_unit(unit) is None:
+        located = self._located_unit(unit)
+        if located is None:
             return False
         self._select_picked_unit(unit)
+        self._focus_selected_unit(located.position)
         return True
+
+    def focus_replay_position(self, position):
+        self._tint_selected_unit(None)
+        if position is not None:
+            self._on_minimap_position(*position)
+            note = _t('单位不可定位，显示邻近采样位置', 'Unit unavailable, showing nearby sample')
+        else:
+            note = _t('无可核实位置，仅定位时间', 'No verified position, time only')
+        self._seek_readout.setText(self._seek_readout.text() + ' · ' + note)
+
+    def focus_replay_player(self, player_id, loss):
+        self._battle_strip.focus_player(player_id)
+        self._loss_context = loss
+        self._return_to_analysis = True
+        self._update_analysis_actions()
+        note = (_t('阵亡 ', 'Loss ') + format_time(loss[1]) if loss is not None
+                else _t('分析定位 ', 'Analysis ') + format_time(self._position))
+        self._seek_readout.setText(note)
 
     def seek_navigation(self, ms, *, on_done):
         if (self._data is None or self._initial_replay_pending() or not 0 <= ms <= self._end
-                or (ms not in self._points and not self._can_seek_exactly())):
+                or (ms not in self._points and self._scene_streams is None)):
             return False
-        self.seek(ms, on_done=on_done)
+        self._pause()
+        self._battle_strip.loop.setChecked(False)
+        self._cancel_scene_seek()
+        self._cancel_pending_pick()
+        self._stop_following()
+        self.seek(ms, on_done=on_done, navigation=True)
         if self._seek_job is not None and self._seek_job.on_done is on_done:
             self._seek_job.navigation = True
         return True
@@ -2262,13 +2535,16 @@ class _ReplayView(ReplayControlsMixin):
     def open_replay(self, path):
         if self._initial_replay_pending():
             return
+        self._tactics.suspend()
         self._cancel_replay_load()
         self._replay_generation += 1
         path = Path(path).absolute()
         self._loading_replay_path = path
         self._failed_replay_path = None
+        self.retry_button.setToolTip('')
         self.retry_button.hide()
         self._pause_at_current_time()
+        self._review.remember_position(self._end)
         self._cancel_scrub()
         self._cancel_pending_pick()
         self.open_button.setEnabled(False)
@@ -2318,13 +2594,25 @@ class _ReplayView(ReplayControlsMixin):
             'unit-history': '正在建立单位历史索引…',
             'spotting': '正在预估回放侦察关系…',
         }
-        progress_text = tr(labels[stage])
+        progress_text = self._ready_prefix() + tr(labels[stage])
         self.load_progress.setToolTip(progress_text)
         if self._scene_runtime_error is None:
             self.status.setText(progress_text)
         self.load_progress.setRange(0, 0 if percent < 0 else 100)
         if percent >= 0:
             self.load_progress.setValue(percent)
+
+    def _ready_prefix(self):
+        if not self._base_published:
+            return ''
+        ready = [_t('文件', 'File')]
+        if self._end:
+            ready.append(_t('时间轴', 'Timeline'))
+        if self._map_geometry_counts[0] and not self._replay_3d_failed:
+            ready.append(_t('地形', 'Terrain'))
+        if self._unit_history_index is not None:
+            ready.append(_t('单位历史', 'Unit history'))
+        return ' / '.join(ready) + _t('可用 · ', ' ready · ')
 
     def _clear_load_progress(self):
         self._loader = self._load_result = self._load_cancel = None
@@ -2343,6 +2631,8 @@ class _ReplayView(ReplayControlsMixin):
         self._merged_buildings = _MergedBuildingCache()
         previous = self._load_status_before
         self._clear_load_progress()
+        if self._base_published and self._event_browser._index is None:
+            self._event_browser.set_error(_t('已取消加载', 'Loading cancelled'))
         if self._scene_runtime_error is not None or getattr(self, '_base_published', False):
             self._restore_scene_status()
         elif previous is not None:
@@ -2360,16 +2650,20 @@ class _ReplayView(ReplayControlsMixin):
         self._replay_load_timings.update(timings)
         started = perf_counter()
         if stage == 'base':
-            self.set_replay(**payload, _initial_stage=True)
+            self.set_replay(**payload, _initial_stage=True, replay_id=self._loader.analytics_digest)
             self._analytics_path = self._loading_replay_path
             self._analytics_digest = self._loader.analytics_digest
             self._base_published = True
+            self.replay_opened.emit(str(self._analytics_path))
             self.open_button.setEnabled(True)
             self._refresh_controls()
         elif not self._base_published:
             return
         elif stage == 'artwork':
             self._install_replay_artwork(payload['artwork'])
+            self._stage_refresh.start()
+        elif stage == 'borrowed_artwork':
+            self._borrowed_artwork = payload['icons']
             self._stage_refresh.start()
         elif stage == 'indices':
             self._merge_replay_indices(payload)
@@ -2408,6 +2702,8 @@ class _ReplayView(ReplayControlsMixin):
             if stage == 'models' and self._selected_unit_id is not None:
                 self._refresh_unit_card()
         if stage != 'timings':
+            if self._scene_runtime_error is None and self._seek_job is None:
+                self.status.setText(self._ready_prefix() + _t('后台加载中…', 'Loading in background…'))
             self._replay_load_timings['ui_' + stage] = perf_counter() - started
             self._replay_load_timings['elapsed_' + stage] = perf_counter() - self._replay_load_started
 
@@ -2427,6 +2723,10 @@ class _ReplayView(ReplayControlsMixin):
                 self._view3d.set_selected_unit(str(self._selected_unit_id) if self._selected_unit_id is not None else None)
             except (RuntimeError, ValueError, TypeError, OverflowError) as exc:
                 self._fallback_3d(tr('三维视图加载失败；时间轴仍可用：'), exc)
+        # Navigation may have landed in provisional 2D before terrain became usable.
+        if (self._pending_camera is not None and self.view3d_button.isChecked()
+                and self._view3d is not None and self._view3d.focus_position(self._pending_camera)):
+            self._pending_camera = None
         self.forest_visibility_button.setVisible(self.view3d_button.isChecked() and bool(self._forest_visibility))
 
     def _loaded(self, data, error):
@@ -2436,6 +2736,8 @@ class _ReplayView(ReplayControlsMixin):
         self._clear_load_progress()
         if data is None:
             self._failed_replay_path = attempted_path
+            if self._base_published and self._event_browser._index is None:
+                self._event_browser.set_error(error)
             self.retry_button.setVisible(attempted_path is not None)
             if self._scene_runtime_error is not None:
                 self._restore_scene_status()
@@ -2460,7 +2762,9 @@ class _ReplayView(ReplayControlsMixin):
         self._refresh_controls()
 
     def _merge_replay_indices(self, payload):
-        self._review.bind_replay(payload['replay_id'])
+        if payload['replay_id'] != self._review.replay_id:
+            self._review.bind_replay(payload['replay_id'])
+            self._review.set_position(self._position)
         self._review.set_citation_context(unit=self._selected_unit_id)
         events = payload['events_index']
         if events is None:
@@ -2471,6 +2775,8 @@ class _ReplayView(ReplayControlsMixin):
         self._objective_estimate = payload['objective_estimate']
         self._objective_team_sides = payload['objective_team_sides']
         self._objective_layout = payload['objective_layout']
+        self._battle_strip.install(events, self._objective_index, self._objective_layout,
+                                   self._objective_team_sides, self._database_records('Units'))
         self._unit_history_index = payload['unit_history']
         self._firing_index = payload['firing_index']
         self._configuration_tables = payload['configuration_tables']
@@ -2505,6 +2811,10 @@ class _ReplayView(ReplayControlsMixin):
             self._apply_render_quality()
             self._view3d.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self._view3d.unit_picked.connect(self._on_unit_picked)
+            self._view3d.rootObject().groundPicked.connect(self._tactics.pick)
+            self._view3d.rootObject().groundMissed.connect(self._tactics.missed)
+            self._tactics.sync()
+            self._view3d.unit_tooltip = self._unit_tooltip
             self._view3d.unit_follow_requested.connect(self._on_model_follow_requested)
             self._view3d.camera_released.connect(self._stop_following)
             self._view3d.rootObject().targetChanged.connect(self._refresh_open_coverage_details)
@@ -3002,23 +3312,53 @@ class _ReplayView(ReplayControlsMixin):
         if getattr(self, '_narrow_detail', False) and self._drawer_open:
             self._place_review_drawer()
 
+    def _transfer_selected_unit(self, action, unit_id, option_ids):
+        from .replay_unit_actions import transfer_unit
+        if action == 'engagement':
+            self._show_engagement()
+            return
+        if self._initial_replay_pending() or self._located_unit(self._selected_unit_id) is None:
+            return
+        self._pause()
+        transfer_unit(self, action, unit_id, option_ids)
+
+    def _show_engagement(self, *, loss=False):
+        from .replay_engagement import open_engagement
+        if self._initial_replay_pending() or self._seek_job is not None:
+            return
+        self._pause()
+        open_engagement(self, self._loss_context if loss else None)
+
+    def _unit_tooltip(self, net_id):
+        from .replay_unit_card import hover_summary
+        if self._initial_replay_pending() or (unit := self._located_unit(net_id)) is None:
+            return ''
+        try:
+            uid = creation_unit_id(unit.custom_data)
+        except ReplayError:
+            uid = None
+        owner = _creation_owner(unit.custom_data)
+        key = (self._unit_history_index.lifetime_key(net_id, self._position, checkpoint_ms=self._unit_scene_seed)
+               if self._unit_history_index is not None and self._scene is not None else None)
+        life = (self._firing_index.ammo_lifetime_for(key, self._position)
+                if key is not None and self._firing_index is not None else None)
+        identity = life.loadout if life is not None else None
+        weapons = (life.weapons if identity is not None and not identity.conflicted and identity.unit_id == uid
+                   and (owner is None or identity.player_id == owner) else None)
+        return hover_summary(unit, self._database_records('Units').get(uid, {}), self._player_names.get(owner),
+                             self._frame_sides.get(str(net_id)), weapons)
+
     def _request_catalog_record(self, kind, item_id):
         table = {'unit': 'Units', 'weapon': 'Weapons', 'ammo': 'Ammunitions'}.get(kind)
         if (not self._initial_replay_pending() and table is not None and type(item_id) is int
                 and item_id in self._database_records(table)
                 and self._located_unit(self._selected_unit_id) is not None):
-            if self._replay_catalog is not None or getattr(getattr(self._app_host, 'dm', None), 'mod_dir', None) is not None:
-                from json import dumps
-                window = QDialog(self)
-                window.setWindowTitle(tr('回放资料卡'))
-                window.resize(680, 530)
-                layout = QVBoxLayout(window)
-                record = self._database_records(table)[item_id]
-                detail = QPlainTextEdit(readOnly=True)
-                detail.setPlainText(dumps({k: v for k, v in record.items() if k != '_replay_artwork_png'},
-                                          ensure_ascii=False, indent=2))
-                layout.addWidget(detail)
-                window.exec()
+            if (self._replay_records is not None or getattr(getattr(self._app_host, 'dm', None), 'mod_dir', None) is not None
+                    or not hasattr(self._app_host, 'unit_explorer')):
+                from .replay_unit_actions import show_record
+                source = (f'Freedom Arrow {self._replay_catalog.version}' if self._replay_catalog is not None
+                          else ('Stock catalog' if get_language() == 'en' else '原版资料库'))
+                show_record(self, self._database_records(table)[item_id], source)
             else:
                 self.catalog_requested.emit(table, item_id)
 
@@ -3040,14 +3380,27 @@ class _ReplayView(ReplayControlsMixin):
                 updated[uid] = {**record, REPLAY_ART_FIELD: tuple(images)}
         self._replay_records['Units'] = updated
 
+    def _unit_with_artwork(self, uid, record):
+        from .record_artwork import REPLAY_ART_FIELD
+        images = self._borrowed_artwork.get(uid)
+        if not images:
+            return record
+        return {**record, REPLAY_ART_FIELD: images, 'PortraitFileName': '', 'ThumbnailFileName': ''}
+
     def _database_records(self, table):
         if self._replay_records is not None:
             return self._replay_records.get(table, {})
         manager = getattr(self._app_host, 'dm', None)
         if getattr(manager, 'mod_dir', None) is not None:
-            return {row['Id']: row for row in getattr(manager, 'base_tables', {}).get(table, ())
-                    if type(row.get('Id')) is int}
-        return getattr(manager, 'id_maps', {}).get(table, {})
+            records = {row['Id']: row for row in getattr(manager, 'base_tables', {}).get(table, ())
+                       if type(row.get('Id')) is int}
+        else:
+            records = getattr(manager, 'id_maps', {}).get(table, {})
+        if table == 'Units' and self._excluded_fa_ids:
+            records = records.copy()
+            for uid in self._excluded_fa_ids:
+                records.pop(uid, None)
+        return records
 
     def _refresh_unit_focus_details(self):
         if not self._unit_panel_open:
@@ -3078,6 +3431,7 @@ class _ReplayView(ReplayControlsMixin):
             self._selected_lifetime_seed = self._unit_scene_seed
         elif unit is not None:
             self._selected_lifetime = self._selected_lifetime_seed = None
+        self._battle_strip.set_lifetime(self._selected_lifetime)
         events = (index.for_lifetime(self._selected_lifetime, self._position,
                                      checkpoint_ms=self._selected_lifetime_seed, limit=200)
                   if index is not None and self._selected_lifetime is not None else ())
@@ -3174,7 +3528,8 @@ class _ReplayView(ReplayControlsMixin):
             option_ids=verified_identity.option_ids if verified_identity is not None else None,
             option_source=verified_identity.source if verified_identity is not None else None,
             configuration_details=configuration_details,
-            unit_record=record, side=self._frame_sides.get(str(unit.net_id)), cursor_ms=self._position,
+            unit_record=self._unit_with_artwork(unit_id, record),
+            side=self._frame_sides.get(str(unit.net_id)), cursor_ms=self._position,
             catalog_unit_id=unit_id if type(unit_id) is int and record else None,
             weapon_records=self._database_records('Weapons') if key is not None else {},
             ammo_hud_multipliers=self._ammo_hud_multipliers,
@@ -3249,7 +3604,8 @@ class _ReplayView(ReplayControlsMixin):
                     continue
                 lives[other] = life[1]
                 try:
-                    record = records.get(creation_unit_id(current.custom_data), {})
+                    other_id = creation_unit_id(current.custom_data)
+                    record = self._unit_with_artwork(other_id, records.get(other_id, {}))
                 except ReplayError:
                     record = {}
                 names[other] = record.get('HUDName') or record.get('Name') or ''
@@ -3277,6 +3633,7 @@ class _ReplayView(ReplayControlsMixin):
 
     def _tint_selected_unit(self, net_id):
         if net_id != self._selected_unit_id:
+            self._tactics.context_changed('unit')
             self._selected_lifetime = self._selected_lifetime_seed = None
         self._selected_unit_id = net_id
         if self._scene is not None:
@@ -3296,11 +3653,14 @@ class _ReplayView(ReplayControlsMixin):
 
     def _focus_selected_unit(self, position):
         self._stop_following()
+        self._pending_camera = None
         if self._view3d is not None and self.view3d_button.isChecked():
             self._view3d.focus_position(position)
         else:
             x, _, z = position
             self.sensor.set_viewport_center(x, z)
+            if self._loader is not None:
+                self._pending_camera = position
 
     def _close_unit_focus_panel(self):
         self._search_controls.query.clear()
@@ -3517,7 +3877,7 @@ class _ReplayView(ReplayControlsMixin):
         thumbnails = self._view3d.set_garrisons(rows)
         self._view3d.set_units(units, confirmed_sides=self._frame_sides,
                                visual_poses=poses, unit_records=self._database_records('Units'),
-                               garrison_thumbnails=thumbnails)
+                               garrison_thumbnails=thumbnails, player_names=self._player_names)
         self._submit_selected_unit_trail(garrisons)
         self._update_follow_camera()
 
@@ -3563,16 +3923,15 @@ class _ReplayView(ReplayControlsMixin):
         return manager.base_tables.get('Ammunitions', ())
 
     def _stock_shell_ammunition(self):
-        return {row['Id']: {'TrajectoryType': row['TrajectoryType'], 'MuzzleVelocity': row.get('MuzzleVelocity')}
-                for row in self._stock_ammunition_rows()
-                if type(row.get('Id')) is int and type(row.get('TrajectoryType')) is int}
+        return _shell_parameters(self._stock_ammunition_rows())
 
     def _request_shell_flights(self):
         if self._loader is not None or self._shell_loaded or self._shell_job is not None or self._scene_streams is None:
             return
         if getattr(self._data, 'freedom_match', None) is not None:
             return  # The archive has no verified matching ballistic catalog.
-        ammunition = self._stock_shell_ammunition()
+        ammunition = (_shell_parameters(self._replay_records.get('Ammunitions', {}).values())
+                      if self._replay_records is not None else self._stock_shell_ammunition())
         job = _LoadShellFlights(self._scene_streams, ammunition, self._shell_ground, self._fixed_stock_ammo_resolver)
         self._shell_job = job.cancel
         self._shell_token = job.token
@@ -3892,16 +4251,22 @@ class _ReplayView(ReplayControlsMixin):
                    infantry_ids=frozenset(), garrison_placements=None,
                    objective_index=None, objective_layout=(), objective_estimate=None, objective_team_sides=None, spotting=None,
                    spotting_diagnostics=None, spotting_checkpoint_lives=None, smoke=None, _initial_stage=False,
-                   replay_catalog=None, replay_artwork=None, fa_display_note=''):
+                   replay_catalog=None, replay_artwork=None, fa_display_note='', confirmed_stock=None,
+                   borrowed_artwork=None, excluded_fa_ids=frozenset()):
+        self._tactics.reset()
         if not _initial_stage:
             self._replay_generation += 1
         self._analytics_path = self._analytics_digest = None
+        self._loss_context = None
+        self.sensor.set_viewport_center()
         self._cancel_scene_seek()
         self._clear_seek_result()
         self._replay_catalog = replay_catalog
+        self._borrowed_artwork = borrowed_artwork or {}
+        self._excluded_fa_ids = excluded_fa_ids
+        replay_tables = replay_catalog.tables if replay_catalog is not None else confirmed_stock
         self._replay_records = ({table: {row['Id']: row for row in rows if type(row.get('Id')) is int}
-                                 for table, rows in replay_catalog.tables.items()}
-                                if replay_catalog is not None else None)
+                                 for table, rows in replay_tables.items()} if replay_tables is not None else None)
         self._install_replay_artwork(replay_artwork)
         self._smoke_model = None
         self._objective_index = objective_index
@@ -3921,7 +4286,9 @@ class _ReplayView(ReplayControlsMixin):
         self._unit_scene_seed = None
         self._selected_lifetime = self._selected_lifetime_seed = None
         self._review.bind_replay(replay_id)
-        if events_index is None:
+        if _initial_stage:
+            self._event_browser.set_loading()
+        elif events_index is None:
             self._event_browser.set_error(events_error)
         else:
             self._event_browser.set_index(events_index)
@@ -3954,8 +4321,8 @@ class _ReplayView(ReplayControlsMixin):
         self._configuration_details_cache.clear()
         self._firing_index_error = index_error
         self._stock_unit_categories = self._load_stock_unit_categories()
-        if replay_catalog is not None:
-            rows = replay_catalog.tables.get('Units', ())
+        if replay_tables is not None:
+            rows = replay_tables.get('Units', ())
             counts = Counter(row.get('Id') for row in rows)
             self._stock_unit_categories = {
                 uid: category for row in rows if type(uid := row.get('Id')) is int
@@ -3992,9 +4359,18 @@ class _ReplayView(ReplayControlsMixin):
         self._scene = None
         self._end = (data.duration_ms if data.duration_ms is not None else data.coverage_end_ms) or 0
         self._slider_end = min(self._end, 2_147_483_647)
+        self._battle_strip.reset(self._end, self._player_names, streams is not None)
+        if not _initial_stage:
+            self._battle_strip.install(events_index, objective_index, objective_layout,
+                                       self._objective_team_sides, self._database_records('Units'))
         usable = {point.time_ms for point in data.checkpoints
                   if point.stream_message_index is not None and 0 < point.time_ms <= self._end}
         self._points = tuple(sorted(usable | {0}))
+        self._return_to_analysis = False
+        saved = self._review.saved_position
+        self._resume_ms = (saved if saved and saved < self._end
+                           and (streams is not None or saved in self._points) else None)
+        self._update_analysis_actions()
         self.markers_button.setToolTip(tr('展开文件时间标记；双击条目跳到记录时间。')
                                        if self._can_seek_exactly() else
                                        tr('展开文件时间标记；双击条目跳到不晚于该标记的可用检查点或起点。'))
@@ -4085,6 +4461,9 @@ class _ReplayView(ReplayControlsMixin):
         self.play.setEnabled(enabled and self._seek_job is None and self._position < self._end)
         self.speed.setEnabled(enabled)
         self.slider.setEnabled(enabled)
+        self._battle_strip.setEnabled(enabled)
+        self._tactics.setEnabled(enabled)
+        self._tactics.toggle.setEnabled(enabled)
         has_markers = not self._initial_replay_pending() and bool(self._times)
         self.unit_focus_button.setEnabled(not self._initial_replay_pending() and self._data is not None)
         self.events.setEnabled(has_markers)
@@ -4103,15 +4482,19 @@ class _ReplayView(ReplayControlsMixin):
             return ms if 0 <= ms <= self._end else None
         return self._previous_or_at(ms)
 
-    def seek(self, ms, *, on_done=None, resume=False):
+    def seek(self, ms, *, on_done=None, resume=False, navigation=False):
+        exact = self._can_seek_exactly() or (navigation and self._scene_streams is not None)
         if (self._data is None or self._initial_replay_pending() or not 0 <= ms <= self._end
-                or (ms not in self._points and not self._can_seek_exactly())):
+                or (ms not in self._points and not exact)):
             return
+        first, last = self._battle_strip.selection
+        if not first <= ms < last:
+            self._battle_strip.loop.setChecked(False)
         checkpoint = self._previous_or_at(ms) or 0
         old_job = self._seek_job
         resume = resume or self._timer.isActive() or (old_job is not None and old_job.resume)
         self._cancel_scene_seek()
-        if self._can_seek_exactly() and ms - checkpoint > 10_000:
+        if exact and ms - checkpoint > 10_000:
             self._pause()
             job = _SeekScene(self._scene_streams, checkpoint, ms, self._selected_unit_id)
             job.on_done, job.resume = on_done, resume
@@ -4149,6 +4532,7 @@ class _ReplayView(ReplayControlsMixin):
             self.toggle_playback()
 
     def _seek_installed_replay(self, ms, *, prepared=None):
+        self._pending_camera = None
         # Checkpoints seed the reconstructed scene; they are not the requested cursor.
         checkpoint = self._previous_or_at(ms) or 0
         self._clear_unit_hover()
@@ -4297,6 +4681,8 @@ class _ReplayView(ReplayControlsMixin):
 
     def _show_position(self, ms, *, interpolate_projectiles=False):
         self._stage_refresh.stop()
+        if ms != self._position:
+            self._tactics.context_changed('time')
         self._position = ms
         self._review.set_position(ms)
         self._review.set_citation_context(unit=self._selected_unit_id)
@@ -4375,6 +4761,7 @@ class _ReplayView(ReplayControlsMixin):
 
     def _refresh_transport(self):
         ms = self._position
+        self._battle_strip.set_position(ms)
         self._sync_slider()
         end = format_time(self._end) if self._data.duration_ms is not None else (
             format_time(self._end) + ' ' + tr('已验证范围') if self._data.coverage_end_ms is not None else '—')
@@ -4557,6 +4944,8 @@ class _ReplayView(ReplayControlsMixin):
     def _pause_at_current_time(self):
         if self._timer.isActive():
             instant = self._clock_position()
+            if self._battle_strip.loop.isChecked():
+                instant = min(instant, self._battle_strip.selection[1])
             self._tick(instant)
             self._paused_fraction = instant - self._position
         self._pause()
@@ -4587,6 +4976,11 @@ class _ReplayView(ReplayControlsMixin):
 
     def _tick(self, instant=None):
         ms = int(self._clock_position() if instant is None else instant)
+        if instant is None and self._timer.isActive() and self._battle_strip.loop.isChecked():
+            start, end = self._battle_strip.selection
+            if ms >= end:
+                self.seek(start, navigation=True, resume=True)
+                return
         # Session timestamps are integer milliseconds. A clock update within
         # the same millisecond cannot make another record due; explicit seeks
         # still rebuild and render the scene even at the same timestamp.
@@ -4604,9 +4998,13 @@ class _ReplayView(ReplayControlsMixin):
     def hideEvent(self, event):
         # Qt may temporarily hide a visible window while constructing its first QQuickWidget.
         if not self._creating_3d_view:
+            self._tactics.suspend()
+            if self.window() is not self and self.window().isVisible():
+                self._exit_3d_fullscreen()
             self._cancel_pending_pick()
             self._close_unit_focus_panel()
             self._pause_at_current_time()
+            self._review.remember_position(self._end)
             self._cancel_scene_seek()
             self._cancel_shell_flights()
             self._cancel_scrub()
@@ -4615,6 +5013,8 @@ class _ReplayView(ReplayControlsMixin):
 
 class ReplayPage(_ReplayView, BasePage):
     def dispose(self):
+        self._tactics.suspend()
+        self._review.remember_position(self._end)
         self._cancel_replay_load()
         self._cancel_shell_flights()
         self._timer.stop()

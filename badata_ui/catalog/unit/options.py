@@ -1,6 +1,6 @@
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from badata.i18n.i18n import tr
-from badata_ui.common.widgets import CollapsibleSectionWidget
+from badata_ui.catalog.cards import OrbitSection as CollapsibleSectionWidget
 
 
 class UnitOptions:
@@ -32,12 +32,11 @@ class UnitOptions:
             if not rec:
                 continue
             card = QFrame()
-            card.setStyleSheet(
-                "QFrame { background-color: #11181C; border: 1px solid #2a2a2a; border-radius: 6px; padding: 6px; }")
+            card.setProperty('orbit', 'panel')
             card_layout = QVBoxLayout(card)
             card_layout.setSpacing(6)
             title = QLabel(f"{rec.get('Name', f'Armor ID:{arm_id}')}")
-            title.setStyleSheet("color: #ffffff; font-weight: bold;")
+            title.setProperty('orbit', 'key')
             card_layout.addWidget(title)
             grid = QGridLayout()
             grid.setHorizontalSpacing(10)
@@ -80,12 +79,11 @@ class UnitOptions:
             if not rec:
                 continue
             card = QFrame()
-            card.setStyleSheet(
-                "QFrame { background-color: #11181C; border: 1px solid #2a2a2a; border-radius: 6px; padding: 6px; }")
+            card.setProperty('orbit', 'panel')
             card_layout = QVBoxLayout(card)
             card_layout.setSpacing(6)
             title = QLabel(f"{rec.get('Name', f'Mobility ID:{mob_id}')}")
-            title.setStyleSheet("color: #ffffff; font-weight: bold;")
+            title.setProperty('orbit', 'key')
             card_layout.addWidget(title)
             grid = QGridLayout()
             grid.setHorizontalSpacing(10)
@@ -133,12 +131,11 @@ class UnitOptions:
             if not rec:
                 continue
             card = QFrame()
-            card.setStyleSheet(
-                "QFrame { background-color: #11181C; border: 1px solid #2a2a2a; border-radius: 6px; padding: 6px; }")
+            card.setProperty('orbit', 'panel')
             card_layout = QVBoxLayout(card)
             card_layout.setSpacing(6)
             title = QLabel(f"{rec.get('Name', f'Sensor ID:{sid}')}")
-            title.setStyleSheet("color: #ffffff; font-weight: bold;")
+            title.setProperty('orbit', 'key')
             card_layout.addWidget(title)
             grid = QGridLayout()
             grid.setHorizontalSpacing(10)
@@ -157,17 +154,16 @@ class UnitOptions:
         if layout is None:
             layout = self.main_layout
         opt_card = QFrame()
-        opt_card.setStyleSheet(
-            "QFrame { background-color: #0A0F12; border: 1px solid #333333; border-radius: 6px; padding: 8px; }")
+        opt_card.setProperty('orbit', 'panel')
         opt_layout = QVBoxLayout(opt_card)
 
         title_layout = QHBoxLayout()
         title_lbl = QLabel(f"{option.get('Name', tr('配置选项'))}")
-        title_lbl.setStyleSheet("color: #ffffff; font-weight: bold; font-size: 13px;")
+        title_lbl.setProperty('orbit', 'key')
         title_layout.addWidget(title_lbl)
         if option.get("IsDefault", False):
             default_lbl = QLabel(tr(" 默认 "))
-            default_lbl.setStyleSheet("background-color: #008800; color: #ffffff; font-size: 10px; border-radius: 3px;")
+            default_lbl.setProperty('orbit', 'key')
             title_layout.addWidget(default_lbl)
         title_layout.addStretch()
         opt_layout.addLayout(title_layout)
@@ -211,7 +207,7 @@ class UnitOptions:
                 for mem in replace_members:
                     model = mem.get("ModelFileName", "?")
                     opt_layout.addWidget(self._member_weapon_summary(
-                        mem, f"    {model}{tr(' | 武器: ')}", "color: #cccccc; font-size: 11px;"
+                        mem, f"    {model}{tr(' | 武器: ')}"
                     ))
             else:
                 opt_layout.addWidget(QLabel(tr("  该替换单位无小队成员定义")))
@@ -225,10 +221,10 @@ class UnitOptions:
                     model = rec.get("ModelFileName", "?")
                     prefix = (f"   {change['field']}: {model}{tr(' | 死亡优先级: ')}"
                               f"{rec.get('DeathPriority', 0)}{tr(' | 武器: ')}")
-                    line = self._member_weapon_summary(rec, prefix, "color: #cccccc; font-size: 11px;")
+                    line = self._member_weapon_summary(rec, prefix)
                 else:
                     line = QLabel(f"   {change['field']}{tr(': 成员ID ')}{change['member_id']}{tr(' (未找到记录)')}")
-                line.setStyleSheet("color: #cccccc; font-size: 11px;")
+                line.setProperty('orbit', 'meta')
                 opt_layout.addWidget(line)
 
         layout.addWidget(opt_card)

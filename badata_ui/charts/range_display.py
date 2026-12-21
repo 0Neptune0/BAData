@@ -1,6 +1,7 @@
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy
+from badata_ui.charts.catalog import title as chart_title
 from badata.i18n.i18n import tr
 from badata_ui.chart_legend import LegendChart
 from badata_ui.theme import chart_bg, chart_error, chart_label, chart_series_colors, chart_text
@@ -102,7 +103,7 @@ class WeaponRangeWidget(LegendChart):
                 painter.drawPie(rect, int((90 - angle / 2) * 16), int(angle * 16))
         painter.setOpacity(1)
         painter.setPen(chart_text())
-        self.draw_heading(painter, tr("武器攻击距离 / 发射余量角"))
+        self.draw_heading(painter, chart_title('Units', 'weapon_range'))
         # 原点用圆点表示，避免与距离数值混淆。
         painter.setPen(QPen(chart_text(), 1))
         painter.setBrush(chart_text())

@@ -122,6 +122,11 @@ def _calculate_unit_dps_for_compare(unit, dm):
     """计算单位总DPS（考虑当前配置），用于对比表格"""
     u_id = unit.get("Id")
     option_list = dm.get_unit_option_state(u_id)
+    total_burst, total_sustained = loadout_dps(u_id, option_list, dm)
+    return f"{total_burst:.1f}/{total_sustained:.1f}"
+
+
+def loadout_dps(u_id, option_list, dm):
     effective_unit_id = u_id
 
     if option_list:
@@ -139,7 +144,7 @@ def _calculate_unit_dps_for_compare(unit, dm):
         qty = pair.get("quantity", 1)
         total_burst += b_dps * qty
         total_sustained += s_dps * qty
-    return f"{total_burst:.1f}/{total_sustained:.1f}"
+    return total_burst, total_sustained
 
 
 def dps_target_text(target):

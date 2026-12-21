@@ -5,7 +5,8 @@ from badata_ui.chart_toolbar import ChartParameterGroup
 from badata_ui.charts.damage import ArmorDamageChartWidget
 from badata_ui.charts.performance import UnitAmmoPerformanceChartWidget, UnitDPSChartWidget
 from badata_ui.charts.readout import ChartReadoutHost
-from badata_ui.common.widgets import ClickableLabel, CollapsibleSectionWidget
+from badata_ui.common.widgets import ClickableLabel
+from badata_ui.catalog.cards import OrbitSection as CollapsibleSectionWidget
 
 
 class UnitCharts:
@@ -201,10 +202,11 @@ class UnitCharts:
         for w_id, group in groups.items():
             weapon = group["weapon"]
             weapon_name = weapon.get("Name") or f"Weapon ID:{w_id}"
-            weapon_label = ClickableLabel(f"{weapon_name}", color="#00ffff")
-            weapon_label.setToolTip(f"{tr('点击查看武器详情 (ID:')}{w_id})")
-            weapon_label.clicked.connect(lambda: self.request_navigate.emit("Weapons", w_id))
-            weapon_label.setStyleSheet("color: #00ffff; font-weight: bold; font-size: 12px;")
+            weapon_label = ClickableLabel(weapon.get('HUDName') or weapon_name)
+            weapon_label.setToolTip(self._relation_summary(weapon))
+            weapon_label.clicked.connect(lambda w_id=w_id: self.request_navigate.emit("Weapons", w_id))
+            weapon_label.setStyleSheet('')
+            weapon_label.setProperty('orbit', 'recordLink')
             self.ammo_perf_chart_layout.addWidget(weapon_label)
             chart = UnitAmmoPerformanceChartWidget(self.dm)
             chart.set_display_mode(display_mode)

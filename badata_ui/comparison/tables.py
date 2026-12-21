@@ -66,6 +66,9 @@ class CompareTableHeader(QHeaderView):
 class CompareCellDelegate(QStyledItemDelegate):
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
+        pinned = index.data(Qt.UserRole + 4)
+        if pinned is not None:
+            option.text += '\n' + pinned
         state = index.data(Qt.UserRole)
         if state in _COMPARE_STATES and not option.state & QStyle.State_Selected:
             option.palette.setColor(QPalette.ColorRole.Text, QColor(_COMPARE_STATES[state][is_light_theme()]))
@@ -104,7 +107,8 @@ class CompareCellDelegate(QStyledItemDelegate):
         font = reading.font
         font.setBold(False)
         painter.setFont(font)
-        painter.setPen(reading.palette.highlightedText().color() if selected else chart_label())
+        ink = chart_orange() if delta != '0' else chart_label()
+        painter.setPen(reading.palette.highlightedText().color() if selected else ink)
         painter.drawText(rect, Qt.AlignRight | Qt.AlignVCenter,
                          painter.fontMetrics().elidedText(f'Δ {delta}', Qt.ElideLeft, rect.width()))
         painter.restore()

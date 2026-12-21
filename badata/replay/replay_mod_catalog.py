@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from badata.core.freedom_arrow import FA_VERSION, FA_0914_VERSION, release_key
 from badata.replay.replay_freedom import FreedomReplayMatch
 
 
@@ -12,7 +13,7 @@ _MANIFEST_LIMIT = 4 * 1024 * 1024
 _RUNTIME_KEY = 'Mods/FreedomArrow.Runtime.dll'
 _UNITS_KEY = 'UserData/FreedomArrow/constants/units.json'
 _SHA256 = re.compile(r'[0-9a-fA-F]{64}')
-_VERSION = re.compile(r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:[-+][A-Za-z0-9._-]{1,24})?')
+_REASSIGNED_UNITS = frozenset((718, 719, 788, 789))
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +35,7 @@ def _unique_object(pairs):
     return result
 
 
-def _package_version(mod_dir):
+def _package_identity(mod_dir):
     # Use the package's canonical payload entries, never the folder basename.
     # This identifies the manifest format, not a cryptographic signature.
     try:
@@ -51,13 +52,31 @@ def _package_version(mod_dir):
     if not isinstance(manifest, dict):
         return None
     version, hashes = manifest.get('version'), manifest.get('sha256')
-    if not isinstance(version, str) or not _VERSION.fullmatch(version) or not isinstance(hashes, dict):
+    if not isinstance(version, str) or not FA_VERSION.fullmatch(version) or not isinstance(hashes, dict):
         return None
     for key in (_RUNTIME_KEY, _UNITS_KEY):
         digest = hashes.get(key)
         if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
             return None
-    return version
+    return version, hashes
+
+
+def _package_version(mod_dir):
+    identity = _package_identity(mod_dir)
+    return identity[0] if identity else None
+
+
+def ordered_mod_sources(paths):
+    """Sort only FA slots, keeping the discovery order of other mods and ties."""
+    paths = tuple(paths)
+    versions = {path: version for path in paths if (version := _package_version(path))}
+    ranked = iter(sorted(versions, key=lambda p: release_key(versions[p]) or (), reverse=True))
+    for path in paths:
+        if path in versions:
+            path = next(ranked)
+            yield path, f'{versions[path]} · {path.name}'
+        else:
+            yield path, path.name
 
 
 def capture_replay_mod_catalog(dm) -> ReplayModCatalog | None:
@@ -80,25 +99,30 @@ def capture_replay_mod_catalog(dm) -> ReplayModCatalog | None:
 
 def find_replay_mod_catalog(data, catalog, stock_tables, paths):
     """Find a uniquely matching installed package without changing the main catalog."""
+    exact, _ = _exact_catalog(data, catalog, stock_tables, paths)
+    return exact
+
+
+def _exact_catalog(data, catalog, stock_tables, paths):
     active = select_replay_mod_catalog(data, catalog)
     if active is not None:
-        return active
+        return active, False
     match = getattr(data, 'freedom_match', None)
     if not isinstance(match, FreedomReplayMatch) or not match.version or not stock_tables:
-        return None
+        return None, False
     # The Qt source selector stores strings; normalize before deduplication
     # and before passing the package directory to the overlay loader.
     candidates = [path for path in dict.fromkeys(Path(value) for value in paths)
                   if _package_version(path) == match.version]
     if len(candidates) != 1:
-        return None
+        return None, len(candidates) > 1
     from badata.data.mod_data import apply_mod_tables
     mod_dir = candidates[0]
     try:
         merged = apply_mod_tables(stock_tables, mod_dir)
     except (OSError, ValueError, RuntimeError):
-        return None
-    return ReplayModCatalog(match.version, merged, mod_dir, stock_tables)
+        return None, False
+    return ReplayModCatalog(match.version, merged, mod_dir, stock_tables), False
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +131,7 @@ class FACompatibility:
     exact: ReplayModCatalog | None
     display: ReplayModCatalog | None
     reason: str
+    excluded_ids: frozenset[int] = frozenset()
 
     def summary(self, english=False):
         if not self.replay:
@@ -114,17 +139,11 @@ class FACompatibility:
         if self.exact:
             return ''  # Existing exact-match caption already includes the version.
         if self.display:
-            return (f'FA {self.replay}: models from {self.display.version} (approximate, visuals only)'
-                    if english else f'FA {self.replay}：借用 {self.display.version} 模型，仅供显示，外观可能有差异')
+            return (f'FA {self.replay} uses models and icons from {self.display.version} for display only. Appearance may differ.'
+                    if english else f'FA {self.replay} 借用 {self.display.version} 的模型和图标，仅供显示，外观可能有差异。')
         if self.reason == 'ambiguous':
             return ('Multiple FA packages; no visual override' if english else '多个 FA 包同等匹配，未借用模型')
         return ('No compatible FA models' if english else '无匹配的 FA 显示资源')
-
-
-def _release(version):
-    if isinstance(version, str) and re.fullmatch(r'(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}', version):
-        return tuple(map(int, version.split('.')))
-    return None
 
 
 def _visual_candidate(path, target):
@@ -138,18 +157,53 @@ def _visual_candidate(path, target):
     if not isinstance(label, str) or not label.startswith('Freedom Arrow '):
         return None
     version = label.removeprefix('Freedom Arrow ')
-    release = _release(version)
+    release = release_key(version)
     if not release or release[:2] != target[:2] or release < target:
         return None
     if type(package.get('build')) is not int or package['build'] <= 0:
         return None
     payload = path / 'payload-manifest.json'
-    if (payload.exists() or payload.is_symlink()) and _package_version(path) != version:
+    hashes = package.get('sha256')
+    if not isinstance(hashes, dict):
         return None
-    if not isinstance(package.get('sha256'), dict):
-        return None
-    _verified_file(root, package['sha256'], _UNITS, _MODELS_LIMIT)
-    return release, version, path
+    if payload.exists() or payload.is_symlink():
+        identity = _package_identity(path)
+        if not identity or identity[0] != version:
+            return None
+        for key in (_UNITS_KEY, _RUNTIME_KEY):
+            if key in hashes and str(hashes[key]).lower() != identity[1][key].lower():
+                return None
+        hashes.setdefault(_RUNTIME_KEY, identity[1][_RUNTIME_KEY])
+    _verified_file(root, hashes, _UNITS, _MODELS_LIMIT)
+    return release, version, path, hashes
+
+
+def _check_visual_files(path, hashes):
+    from badata.replay.replay_fa_visuals import (_ASSET_LIMIT, _FAM_DLL, _MODELS, _MODELS_LIMIT,
+                                                _RUNTIME, _RUNTIME_LIMIT, _verified_file)
+    for key, limit in ((_MODELS, _MODELS_LIMIT), (_FAM_DLL, _ASSET_LIMIT), (_RUNTIME, _RUNTIME_LIMIT)):
+        if key in hashes:
+            _verified_file(path.parent.parent, hashes, key, limit)
+
+
+def _has_visual_source(catalog):
+    from badata.replay.replay_fa_visuals import native_bundle_path, resolve_fa_visuals
+    units = catalog.tables['Units']
+    for row in units:
+        address = row.get('ModelFileName')
+        if isinstance(address, str) and address.startswith('FA/'):
+            try:
+                native_bundle_path(catalog.root, address)
+                return True
+            except (OSError, RuntimeError, ValueError):
+                continue
+    if resolve_fa_visuals(catalog).recipes:
+        return True
+    # An icons-only package needs an actual matching resource, not just a DLL entry.
+    if not (catalog.root / 'payload-manifest.json').is_file():
+        return False
+    from badata.replay.replay_fa_artwork import read_fa_artwork
+    return bool(read_fa_artwork(catalog, (row['Id'] for row in units)))
 
 
 def resolve_fa_compatibility(data, catalog, stock_tables, paths):
@@ -162,10 +216,12 @@ def resolve_fa_compatibility(data, catalog, stock_tables, paths):
     if catalog and catalog.root:
         roots.add(Path(catalog.root).absolute())
     base = stock_tables or (catalog.stock_tables if catalog else None)
-    exact = find_replay_mod_catalog(data, catalog, base, roots)
+    exact, ambiguous = _exact_catalog(data, catalog, base, roots)
     if exact is not None:
         return FACompatibility(version, exact, exact, 'exact')
-    target = _release(version)
+    if ambiguous:
+        return FACompatibility(version, None, None, 'ambiguous')
+    target = release_key(version)
     if not target or not base:
         return FACompatibility(version, None, None, 'unsupported')
     from badata.data.mod_data import apply_mod_tables
@@ -178,17 +234,29 @@ def resolve_fa_compatibility(data, catalog, stock_tables, paths):
         except (OSError, ValueError, TypeError, RuntimeError):
             continue
     while candidates:
-        nearest = min(row[0] for row in candidates)
-        choices = [row for row in candidates if row[0] == nearest]
-        if len(choices) != 1:
-            return FACompatibility(version, None, None, 'ambiguous')
-        _, selected, path = choices[0]
-        try:
-            tables = apply_mod_tables(base, path)
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
-            candidates.remove(choices[0])
-            continue
-        return FACompatibility(version, None, ReplayModCatalog(selected, tables, path, base), 'visual_only')
+        preferred = max((row[0] for row in candidates), key=lambda release: (release == target, release))
+        choices = [row for row in candidates if row[0] == preferred]
+        candidates = [row for row in candidates if row[0] != preferred]
+        # The 27034064 port moved two FA vehicles to 788/789. The old IDs
+        # designate stock officers now, so neither side of the move is safe to borrow.
+        excluded = _REASSIGNED_UNITS if target < release_key(FA_0914_VERSION) <= preferred else frozenset()
+        display = None
+        for _, selected, path, hashes in choices:
+            try:
+                _check_visual_files(path, hashes)
+                tables = apply_mod_tables(base, path)
+                if excluded:
+                    tables['Units'] = [row for row in tables['Units'] if row['Id'] not in excluded]
+                candidate = ReplayModCatalog(selected, tables, path, base)
+                if not _has_visual_source(candidate):
+                    continue
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError):
+                continue
+            if display is not None:
+                return FACompatibility(version, None, None, 'ambiguous')
+            display = candidate
+        if display is not None:
+            return FACompatibility(version, None, display, 'visual_only', excluded)
     return FACompatibility(version, None, None, 'unavailable')
 
 

@@ -25,6 +25,8 @@ class ReplayPort(Protocol):
     def seek_navigation(self, ms, *, on_done) -> bool: ...
     def cancel_navigation(self, on_done): ...
     def focus_replay_unit(self, unit) -> bool: ...
+    def focus_replay_position(self, position): ...
+    def focus_replay_player(self, player_id, loss): ...
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,9 @@ class Jump:
     digest: str
     ms: int
     unit: int | None
+    position: tuple[float, float] | None
+    player_id: int | None
+    loss: tuple[int, int] | None
 
 
 class ReplayBridge:
@@ -64,9 +69,9 @@ class ReplayBridge:
         if callback is not None and binding.current(self.current()):
             binding.player.cancel_navigation(callback)
 
-    def request(self, row, ms, unit):
+    def request(self, row, ms, unit, *, position=None, player_id=None, loss=None):
         self.cancel()
-        self.target = Jump(Path(row['path']).absolute(), row['digest'], int(ms), unit)
+        self.target = Jump(Path(row['path']).absolute(), row['digest'], int(ms), unit, position, player_id, loss)
         self.binding = ReplayBinding.capture(self.current())
 
     def verified(self, digest):
@@ -108,9 +113,14 @@ class ReplayBridge:
             if self.callback is not done:
                 return
             self.target = self.binding = self.callback = None
-            if (target.unit is not None and actual == target.ms and binding.current(self.current())
-                    and player.replay_state().matches(target.path, target.digest)):
-                player.focus_replay_unit(target.unit)
+            if (actual != target.ms or not binding.current(self.current())
+                    or not player.replay_state().matches(target.path, target.digest)):
+                return
+            player.focus_replay_player(target.player_id, target.loss)
+            if target.unit is not None and player.focus_replay_unit(target.unit):
+                return
+            if target.position is not None or target.loss is not None or target.unit is not None:
+                player.focus_replay_position(target.position)
 
         self.waiting = False
         self.callback = done

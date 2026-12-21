@@ -212,7 +212,10 @@ class ReviewPage(QWidget):
         elif self._current():
             event = self.filtered[row]
             self.status.clear()
-            self.center.seek(event['ms'], event.get('unit'))
+            if event.get('kind') == 'death':
+                self.center.seek_loss(event['ms'], event.get('unit'))
+            else:
+                self.center.seek(event['ms'], event.get('unit'))
 
     def _read_marks(self):
         marks = self.center.store.get('review:' + self.digest, [])
